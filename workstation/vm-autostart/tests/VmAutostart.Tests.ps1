@@ -19,12 +19,13 @@ Describe 'VM autostart module' {
         Remove-Item Env:VM_AUTOSTART_FAKE_DIR -ErrorAction SilentlyContinue
         Remove-Item Env:VM_AUTOSTART_SCENARIO -ErrorAction SilentlyContinue
         Remove-Item Env:VM_AUTOSTART_DELAY_LOG -ErrorAction SilentlyContinue
+        Remove-Item Env:VM_AUTOSTART_PEERS -ErrorAction SilentlyContinue
     }
 
     It 'stops every configured running VM through the ACPI power button' {
         $result = Stop-ManagedVms -Config $script:config -VBoxManagePath $fakeVBoxManage -DelayAction {}
 
-        @($result).Count | Should Be 3
+        @($result).Count | Should Be (@($script:config.ManagedVms).Count)
         foreach ($vmName in $script:config.ManagedVms) {
             $log = @(Get-Content -LiteralPath (Join-Path $script:fakeRoot "$vmName.log"))
             @($log | Where-Object { $_ -eq "controlvm $vmName acpipowerbutton" }).Count | Should Be 1
@@ -224,7 +225,7 @@ Describe 'VM autostart module' {
 
         ($result | Where-Object VmName -eq 'hub').Action | Should Be 'SavedState'
         ($result | Where-Object VmName -eq 'hub').Error | Should Match 'Fake ACPI failure'
-        @($result | Where-Object Action -eq 'PoweredOff').Count | Should Be 2
+        @($result | Where-Object Action -eq 'PoweredOff').Count | Should Be (@($single.ManagedVms | Where-Object { $_ -ne 'hub' }).Count)
         foreach ($vmName in $single.ManagedVms) {
             $log = @(Get-Content -LiteralPath (Join-Path $script:fakeRoot "$vmName.log"))
             @($log | Where-Object { $_ -eq "controlvm $vmName acpipowerbutton" }).Count | Should Be 1
@@ -263,13 +264,14 @@ Describe 'VM autostart module' {
     }
 
     It 'dispatches stop and start commands concurrently' {
+        $env:VM_AUTOSTART_PEERS = @($script:config.ManagedVms).Count
         $env:VM_AUTOSTART_SCENARIO = 'parallel-stop'
         Stop-ManagedVms -Config $script:config -VBoxManagePath $fakeVBoxManage -DelayAction {} | Out-Null
         $env:VM_AUTOSTART_SCENARIO = 'parallel-start'
         Start-ManagedVms -Config $script:config -VBoxManagePath $fakeVBoxManage -DelayAction {} | Out-Null
 
-        @(Get-ChildItem -LiteralPath $script:fakeRoot -Filter 'stop-*.ready').Count | Should Be 3
-        @(Get-ChildItem -LiteralPath $script:fakeRoot -Filter 'start-*.ready').Count | Should Be 3
+        @(Get-ChildItem -LiteralPath $script:fakeRoot -Filter 'stop-*.ready').Count | Should Be (@($script:config.ManagedVms).Count)
+        @(Get-ChildItem -LiteralPath $script:fakeRoot -Filter 'start-*.ready').Count | Should Be (@($script:config.ManagedVms).Count)
     }
 
     It 'drains large VBoxManage output without deadlocking' {
@@ -277,7 +279,7 @@ Describe 'VM autostart module' {
 
         $result = Stop-ManagedVms -Config $script:config -VBoxManagePath $fakeVBoxManage -DelayAction {}
 
-        @($result).Count | Should Be 3
-        @($result | Where-Object Action -eq 'AlreadyPoweredOff').Count | Should Be 3
+        @($result).Count | Should Be (@($script:config.ManagedVms).Count)
+        @($result | Where-Object Action -eq 'AlreadyPoweredOff').Count | Should Be (@($script:config.ManagedVms).Count)
     }
 }

@@ -1,5 +1,5 @@
 @{
-    ManagedVms                  = @('AlmaServ', 'VaultServ', 'hub')
+    ManagedVms                  = @('AlmaServ', 'VaultServ', 'hub', 'EngineServ')
     VBoxManagePath              = 'C:\Program Files\Oracle\VirtualBox\VBoxManage.exe'
     StopTimeoutSeconds          = 120
     StartTimeoutSeconds         = 60

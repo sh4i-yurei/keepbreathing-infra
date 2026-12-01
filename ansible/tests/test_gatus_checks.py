@@ -436,7 +436,9 @@ def test_wait_expressions_and_rescue_messages():
     )
 
 
-def run_play(tmp_path, *, check=False, missing_label=False):
+def run_play(
+    tmp_path, *, check=False, missing_label=False, container_home=True, with_rules=True
+):
     rendered, config = rendered_config()
     if missing_label:
         next(entry for entry in config["endpoints"] if entry["name"] == "apex").pop(
@@ -447,9 +449,10 @@ def run_play(tmp_path, *, check=False, missing_label=False):
     (home / ".config/gatus").mkdir(parents=True)
     (home / ".config/prometheus").mkdir(parents=True)
     (home / ".config/gatus/config.yaml").write_text(rendered)
-    (home / ".config/prometheus/rules.yml").write_text(
-        (ROLE / "files/prometheus-rules.yml").read_text()
-    )
+    if with_rules:
+        (home / ".config/prometheus/rules.yml").write_text(
+            (ROLE / "files/prometheus-rules.yml").read_text()
+        )
     playbook = tmp_path / "play.yml"
     playbook.write_text(
         "---\n- hosts: localhost\n  connection: local\n  gather_facts: false\n  tasks:\n    - ansible.builtin.import_role:\n        name: hub\n        tasks_from: gatus-readings-verify\n"
@@ -480,7 +483,6 @@ def run_play(tmp_path, *, check=False, missing_label=False):
         worker.start()
         env = {key: os.environ[key] for key in ("PATH", "HOME")}
         env.update(ANSIBLE_CONFIG=str(ANSIBLE / "ansible.cfg"), ANSIBLE_NOCOLOR="1")
-        user = "gatus-readings-absent" if check else "../" + str(home).lstrip("/")
         command = [
             "ansible-playbook",
             str(playbook),
@@ -489,7 +491,7 @@ def run_play(tmp_path, *, check=False, missing_label=False):
             "-e",
             "ansible_become=false",
             "-e",
-            f"hub_container_user={user}",
+            f"hub_container_user={'gatus-readings-absent' if check else 'keepbreath5'}",
             "-e",
             f"hub_prometheus_port={server.server_port}",
             "-e",
@@ -497,6 +499,8 @@ def run_play(tmp_path, *, check=False, missing_label=False):
             "-e",
             f"site_domain={DOMAINS[1]}",
         ]
+        if container_home and not check:
+            command.extend(["-e", f"hub_container_home={home}"])
         if check:
             command.append("--check")
         result = subprocess.run(
@@ -533,3 +537,19 @@ def test_live_task_rejects_unlabelled_host_without_printing_tokens(tmp_path):
         " Hosts without one: ['keepbreath.ing']."
     ) in result.stdout
     assert "fixture-token" not in result.stdout + result.stderr
+
+
+def test_live_task_reads_the_default_home(tmp_path):
+    result = run_play(tmp_path, container_home=False)
+    output = result.stdout + result.stderr
+    assert result.returncode == 2, output
+    assert "/home/keepbreath5/.config/gatus/config.yaml" in output
+    assert "fixture-token" not in output
+
+
+def test_live_task_reads_rules_under_the_container_home(tmp_path):
+    result = run_play(tmp_path, with_rules=False)
+    output = result.stdout + result.stderr
+    assert result.returncode == 2, output
+    assert str(tmp_path / "home" / ".config/prometheus/rules.yml") in output
+    assert "fixture-token" not in output

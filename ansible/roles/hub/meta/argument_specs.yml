@@ -15,6 +15,10 @@ argument_specs:
         type: str
         required: true
         description: The account the hub's containers run under.
+      hub_container_home:
+        type: str
+        default: /home/keepbreath5
+        description: The container account's home, where the Gatus verify reads Gatus's configuration and Prometheus's rules.
       hub_tailnet_domain:
         type: str
         default: tail4cf2f3.ts.net

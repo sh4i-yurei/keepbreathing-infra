@@ -5,7 +5,7 @@
   block:
     - name: gatus-readings-verify | Read the deployed Gatus configuration
       ansible.builtin.slurp:
-        src: "/home/{{ hub_container_user }}/.config/gatus/config.yaml"
+        src: "{{ hub_container_home }}/.config/gatus/config.yaml"
       become: true
       register: hub_gatus_config_slurp
       no_log: true
@@ -28,7 +28,7 @@
 
     - name: gatus-readings-verify | Read the deployed Prometheus rules
       ansible.builtin.slurp:
-        src: "/home/{{ hub_container_user }}/.config/prometheus/rules.yml"
+        src: "{{ hub_container_home }}/.config/prometheus/rules.yml"
       become: true
       register: hub_gatus_rules
 

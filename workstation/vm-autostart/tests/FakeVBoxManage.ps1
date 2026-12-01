@@ -25,7 +25,8 @@ function Wait-ForParallelPeers {
     param([string] $Operation)
     New-Item -ItemType File -Path (Join-Path $root "$Operation-$VmName.ready") -Force | Out-Null
     $deadline = [DateTime]::UtcNow.AddSeconds(5)
-    while (@(Get-ChildItem -LiteralPath $root -Filter "$Operation-*.ready").Count -lt 3) {
+    $peers = if ($env:VM_AUTOSTART_PEERS) { [int]$env:VM_AUTOSTART_PEERS } else { 3 }
+    while (@(Get-ChildItem -LiteralPath $root -Filter "$Operation-*.ready").Count -lt $peers) {
         if ([DateTime]::UtcNow -ge $deadline) {
             [Console]::Error.WriteLine('VBoxManage fake timed out waiting for parallel commands.')
             exit 2

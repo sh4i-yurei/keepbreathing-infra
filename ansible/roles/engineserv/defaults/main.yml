@@ -1,0 +1,4 @@
+---
+engineserv_container_user: "{{ baseline_container_user }}"
+engineserv_data_mount_point: /srv/engine-data
+engineserv_clock_max_offset: 0.1

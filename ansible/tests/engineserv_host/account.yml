@@ -1,0 +1,11 @@
+---
+- name: Create EngineServ's container account
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  become: true
+  tasks:
+    - name: Create container account
+      ansible.builtin.import_role:
+        name: engineserv
+        tasks_from: account

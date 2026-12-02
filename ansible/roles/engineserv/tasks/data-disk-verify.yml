@@ -1,0 +1,152 @@
+---
+# A check-mode run has not mounted a fresh disk, so live verification waits for a real run.
+- name: data-disk-verify | Only on a real run
+  when: not ansible_check_mode
+  block:
+    - name: data-disk-verify | Find all filesystems with the configured UUID
+      ansible.builtin.command:
+        argv:
+          - blkid
+          - --cache-file
+          - /dev/null
+          - --match-token
+          - "UUID={{ engineserv_data_uuid }}"
+          - --output
+          - device
+      check_mode: false
+      changed_when: false
+      register: engineserv_verify_blkid
+      failed_when: engineserv_verify_blkid.rc not in [0, 2]
+      become: true
+
+    - name: data-disk-verify | Require the data disk to be present
+      ansible.builtin.assert:
+        that:
+          - engineserv_verify_devices | length > 0
+        fail_msg: "engineserv: no filesystem has UUID {{ engineserv_data_uuid }}; attach EngineServ's data disk before running this role"
+        quiet: true
+      vars:
+        engineserv_verify_devices: "{{ engineserv_verify_blkid.stdout_lines | map('trim') | reject('equalto', '') | list }}"
+
+    - name: data-disk-verify | Require the UUID to identify only one filesystem
+      ansible.builtin.assert:
+        that:
+          - engineserv_verify_devices | length == 1
+        fail_msg: >-
+          engineserv: {{ engineserv_verify_devices | length }} filesystems have UUID
+          {{ engineserv_data_uuid }}; detach every copy but EngineServ's data disk
+        quiet: true
+      vars:
+        engineserv_verify_devices: "{{ engineserv_verify_blkid.stdout_lines | map('trim') | reject('equalto', '') | list }}"
+
+    - name: data-disk-verify | Read the mounted device and filesystem at the data path
+      ansible.builtin.command:
+        argv:
+          - findmnt
+          - -n
+          - -o
+          - SOURCE,FSTYPE
+          - --mountpoint
+          - "{{ engineserv_data_mount_point }}"
+      register: engineserv_verify_live_mount
+      changed_when: false
+      failed_when: false
+      become: true
+
+    - name: data-disk-verify | Check whether the data disk is mounted at the data path
+      ansible.builtin.command:
+        argv:
+          - findmnt
+          - -n
+          - -o
+          - SOURCE
+          - --source
+          - "{{ engineserv_verify_blkid.stdout | trim }}"
+          - --mountpoint
+          - "{{ engineserv_data_mount_point }}"
+      register: engineserv_verify_live_device
+      changed_when: false
+      failed_when: false
+      become: true
+
+    - name: data-disk-verify | Read the data path's fstab entry
+      ansible.builtin.command:
+        argv:
+          - findmnt
+          - --fstab
+          - -n
+          - -o
+          - SOURCE,FSTYPE,OPTIONS
+          - --mountpoint
+          - "{{ engineserv_data_mount_point }}"
+      register: engineserv_verify_fstab_entry
+      changed_when: false
+      failed_when: false
+      become: true
+
+    - name: data-disk-verify | Require a live mount
+      ansible.builtin.assert:
+        that:
+          - engineserv_verify_live_mount.rc == 0
+        fail_msg: "Nothing is mounted at {{ engineserv_data_mount_point }}."
+        quiet: true
+
+    - name: data-disk-verify | Require the data disk at the data path
+      ansible.builtin.assert:
+        that:
+          - engineserv_verify_live_device.rc == 0
+        fail_msg: >-
+          {{ engineserv_data_mount_point }} has {{ engineserv_verify_live_fields[0] }} mounted,
+          not the data disk {{ engineserv_verify_blkid.stdout | trim }}.
+        quiet: true
+      vars:
+        engineserv_verify_live_fields: "{{ engineserv_verify_live_mount.stdout.split() }}"
+
+    - name: data-disk-verify | Require XFS at the data path
+      ansible.builtin.assert:
+        that:
+          - engineserv_verify_live_fields[1] == 'xfs'
+        fail_msg: "{{ engineserv_data_mount_point }} is mounted as {{ engineserv_verify_live_fields[1] }}, not xfs."
+        quiet: true
+      vars:
+        engineserv_verify_live_fields: "{{ engineserv_verify_live_mount.stdout.split() }}"
+
+    - name: data-disk-verify | Require exactly one persistent entry
+      ansible.builtin.assert:
+        that:
+          - engineserv_verify_fstab_entry.stdout_lines | length == 1
+        fail_msg: >-
+          /etc/fstab needs exactly one entry for {{ engineserv_data_mount_point }},
+          and it has {{ engineserv_verify_fstab_entry.stdout_lines | length }}.
+        quiet: true
+
+    - name: data-disk-verify | Require the data disk UUID in fstab
+      ansible.builtin.assert:
+        that:
+          - engineserv_verify_fstab_fields[0] == 'UUID=' ~ engineserv_data_uuid
+        fail_msg: >-
+          The /etc/fstab entry for {{ engineserv_data_mount_point }} names
+          {{ engineserv_verify_fstab_fields[0] }}, not the data disk UUID={{ engineserv_data_uuid }}.
+        quiet: true
+      vars:
+        engineserv_verify_fstab_fields: "{{ engineserv_verify_fstab_entry.stdout_lines[0].split() }}"
+
+    - name: data-disk-verify | Require XFS in fstab
+      ansible.builtin.assert:
+        that:
+          - engineserv_verify_fstab_fields[1] == 'xfs'
+        fail_msg: >-
+          The /etc/fstab entry for {{ engineserv_data_mount_point }} has type
+          {{ engineserv_verify_fstab_fields[1] }}, not xfs.
+        quiet: true
+      vars:
+        engineserv_verify_fstab_fields: "{{ engineserv_verify_fstab_entry.stdout_lines[0].split() }}"
+
+    - name: data-disk-verify | Require nofail in fstab
+      ansible.builtin.assert:
+        that:
+          - "'nofail' in engineserv_verify_fstab_fields[2].split(',')"
+        fail_msg: "The /etc/fstab entry for {{ engineserv_data_mount_point }} is missing nofail."
+        quiet: true
+      vars:
+        engineserv_verify_fstab_fields: "{{ engineserv_verify_fstab_entry.stdout_lines[0].split() }}"

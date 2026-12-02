@@ -1,0 +1,45 @@
+---
+# Build EngineServ only. Rehearse an already configured host with:
+#   ansible-playbook playbooks/engineserv.yml --check --diff --limit engineserv
+# journal_gateway delegates installation of EngineServ's gateway certificate to the hub,
+# using the hub's become password.
+- name: Fetch the become password
+  hosts: engineserv
+  gather_facts: false
+  become: false
+  roles: [become_password]
+
+- name: EngineServ's container account
+  hosts: engineserv
+  tasks:
+    - name: Create EngineServ's container account
+      ansible.builtin.import_role:
+        name: engineserv
+        tasks_from: account
+
+- name: Baseline
+  hosts: engineserv
+  force_handlers: true
+  roles:
+    - baseline
+
+- name: Access
+  hosts: engineserv
+  force_handlers: true
+  roles:
+    - access
+
+- name: EngineServ's exporters and journal gateway
+  hosts: engineserv
+  force_handlers: true
+  roles:
+    - node_exporter
+    - role: podman_exporter
+      when: podman_exporter_enabled | default(false) | bool
+    - journal_gateway
+
+- name: EngineServ
+  hosts: engineserv
+  force_handlers: true
+  roles:
+    - engineserv

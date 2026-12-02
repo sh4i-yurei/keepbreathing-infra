@@ -1,0 +1,16 @@
+---
+- name: Require a filesystem UUID
+  ansible.builtin.assert:
+    that:
+      - engineserv_data_uuid is match('^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\Z')
+    fail_msg: "engineserv: engineserv_data_uuid {{ engineserv_data_uuid }} is not a filesystem UUID"
+    quiet: true
+
+- name: Mount the data disk
+  ansible.builtin.import_tasks: data-disk.yml
+
+- name: Verify the data disk
+  ansible.builtin.import_tasks: data-disk-verify.yml
+
+- name: Verify the clock
+  ansible.builtin.import_tasks: clock-verify.yml

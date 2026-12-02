@@ -19,6 +19,7 @@ JOBS = {
     "backup-server",
     "baseline-container-account",
     "break-glass-sheet",
+    "engineserv-host",
     "hub-backup-disk",
     "hub-pull",
     "openbao",

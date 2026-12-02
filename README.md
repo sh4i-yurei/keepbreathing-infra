@@ -15,7 +15,7 @@ secrets in it, and its issues are a live feed of weak moments.
 ```
 tailscale/policy.hujson      the tailnet policy file, as it is live in the tailnet
 ansible/ansible.cfg          runs from the laptop; inventory below
-ansible/inventory.ini        five machines: three on the tailnet, web and mail through the jump server
+ansible/inventory.ini        six machines: four on the tailnet, web and mail through the jump server
 ansible/group_vars/          what every machine shares, including the sudo password lookup
 ansible/host_vars/           one file per machine for what differs
 ansible/playbooks/           one playbook per job

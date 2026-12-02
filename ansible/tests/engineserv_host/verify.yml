@@ -1,0 +1,11 @@
+---
+- name: Verify EngineServ's data disk
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  become: true
+  tasks:
+    - name: Verify data disk
+      ansible.builtin.import_role:
+        name: engineserv
+        tasks_from: data-disk-verify

@@ -1,0 +1,74 @@
+---
+- name: data-disk | Find all filesystems with the configured UUID
+  ansible.builtin.command:
+    argv:
+      - blkid
+      - --cache-file
+      - /dev/null
+      - --match-token
+      - "UUID={{ engineserv_data_uuid }}"
+      - --output
+      - device
+  check_mode: false
+  changed_when: false
+  register: engineserv_data_blkid
+  failed_when: engineserv_data_blkid.rc not in [0, 2]
+  become: true
+
+- name: data-disk | Require the data disk to be present
+  ansible.builtin.assert:
+    that:
+      - engineserv_data_devices | length > 0
+    fail_msg: "engineserv: no filesystem has UUID {{ engineserv_data_uuid }}; attach EngineServ's data disk before running this role"
+    quiet: true
+  vars:
+    engineserv_data_devices: "{{ engineserv_data_blkid.stdout_lines | map('trim') | reject('equalto', '') | list }}"
+
+- name: data-disk | Require the UUID to identify only one filesystem
+  ansible.builtin.assert:
+    that:
+      - engineserv_data_devices | length == 1
+    fail_msg: >-
+      engineserv: {{ engineserv_data_devices | length }} filesystems have UUID
+      {{ engineserv_data_uuid }}; detach every copy but EngineServ's data disk
+    quiet: true
+  vars:
+    engineserv_data_devices: "{{ engineserv_data_blkid.stdout_lines | map('trim') | reject('equalto', '') | list }}"
+
+- name: data-disk | Read the data disk's filesystem type
+  ansible.builtin.command:
+    argv:
+      - blkid
+      - --cache-file
+      - /dev/null
+      - --match-tag
+      - TYPE
+      - --output
+      - value
+      - "{{ engineserv_data_blkid.stdout | trim }}"
+  check_mode: false
+  changed_when: false
+  failed_when: false
+  register: engineserv_data_type
+  become: true
+
+- name: data-disk | Require the filesystem type to be readable
+  ansible.builtin.fail:
+    msg: >-
+      engineserv: blkid could not read the type of {{ engineserv_data_blkid.stdout | trim }}:
+      {{ (engineserv_data_type.stderr if engineserv_data_type.stderr | trim else engineserv_data_type.stdout) | trim }}
+  when: engineserv_data_type.rc != 0
+
+- name: data-disk | Require the filesystem to be XFS
+  ansible.builtin.fail:
+    msg: "engineserv: the filesystem with UUID {{ engineserv_data_uuid }} is {{ engineserv_data_type.stdout | trim }}, not xfs"
+  when: engineserv_data_type.stdout | trim != 'xfs'
+
+- name: data-disk | Mount the data disk by its filesystem UUID without blocking boot if it is absent
+  ansible.posix.mount:
+    path: "{{ engineserv_data_mount_point }}"
+    src: "UUID={{ engineserv_data_uuid }}"
+    fstype: xfs
+    opts: defaults,nofail
+    state: mounted
+  become: true

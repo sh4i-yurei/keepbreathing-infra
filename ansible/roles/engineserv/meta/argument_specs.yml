@@ -1,0 +1,28 @@
+---
+argument_specs:
+  main:
+    short_description: Mount EngineServ's data disk and check its clock
+    options:
+      engineserv_container_user:
+        type: str
+        required: false
+        description: The account EngineServ's containers run under, defaulting to baseline_container_user.
+      engineserv_data_uuid:
+        type: str
+        required: true
+        description: The existing XFS data disk's filesystem UUID.
+      engineserv_data_mount_point:
+        type: path
+        required: false
+        description: The data disk's mount point, defaulting to /srv/engine-data.
+      engineserv_clock_max_offset:
+        type: float
+        required: false
+        description: The maximum allowed clock offset in seconds, defaulting to 0.1.
+  account:
+    short_description: Create the account EngineServ's containers run under
+    options:
+      engineserv_container_user:
+        type: str
+        required: false
+        description: The account EngineServ's containers run under, defaulting to baseline_container_user.

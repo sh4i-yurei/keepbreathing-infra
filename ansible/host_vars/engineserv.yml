@@ -1,0 +1,30 @@
+---
+# Runs PostgreSQL 18 with the pgvector extension and the workflow engine as containers.
+baseline_container_user: keepbreath9
+
+# node_exporter listens on the tailnet address, behind a password from this machine's own vault item,
+# and only the hub's tailnet address may reach it. The tailnet encrypts the traffic, so it serves
+# plain HTTP (Monitoring and alerting decision #30).
+node_exporter_listen_address: "100.107.182.46:9100"
+node_exporter_allowed_sources:
+  - 100.95.89.6
+# The hub alone may pull this machine's journal over the tailnet.
+journal_gateway_listen_address: "100.107.182.46:19531"
+journal_gateway_allowed_sources: "{{ node_exporter_allowed_sources }}"
+# Monitoring and alerting decision 58: AlmaLinux 10 gatewayd cannot check client certificates.
+journal_gateway_verify_client: false
+node_exporter_basic_auth_password: "{{ lookup('vault_secret', 'node_exporter prometheus (' ~ inventory_hostname ~ ')') }}"
+node_exporter_basic_auth_hash: "{{ lookup('vault_secret', 'node_exporter prometheus (' ~ inventory_hostname ~ ')', field='bcrypt') }}"
+
+# The container account serves podman_exporter to the hub on the tailnet.
+podman_exporter_enabled: true
+podman_exporter_container_user: "{{ baseline_container_user }}"
+podman_exporter_listen_address: "100.107.182.46:9882"
+podman_exporter_allowed_sources: "{{ node_exporter_allowed_sources }}"
+podman_exporter_expected_containers:
+  - podman-exporter
+podman_exporter_basic_auth_password: "{{ lookup('vault_secret', 'podman_exporter prometheus (' ~ inventory_hostname ~ ')') }}"
+podman_exporter_basic_auth_hash: "{{ lookup('vault_secret', 'podman_exporter prometheus (' ~ inventory_hostname ~ ')', field='bcrypt') }}"
+
+# The existing XFS data disk is identified by its filesystem UUID.
+engineserv_data_uuid: 4f849633-70d7-40d0-ace5-30cd44fff1b5

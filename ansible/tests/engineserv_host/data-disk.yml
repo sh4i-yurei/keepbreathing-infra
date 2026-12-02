@@ -1,0 +1,15 @@
+---
+- name: Mount and verify EngineServ's data disk
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  become: true
+  tasks:
+    - name: Mount data disk
+      ansible.builtin.import_role:
+        name: engineserv
+        tasks_from: data-disk
+    - name: Verify data disk
+      ansible.builtin.import_role:
+        name: engineserv
+        tasks_from: data-disk-verify

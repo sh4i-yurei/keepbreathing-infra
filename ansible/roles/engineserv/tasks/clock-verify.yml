@@ -1,0 +1,34 @@
+---
+- name: clock-verify | Read chrony's tracking report
+  ansible.builtin.command:
+    argv:
+      - chronyc
+      - -n
+      - tracking
+  check_mode: false
+  changed_when: false
+  failed_when: false
+  register: engineserv_chronyc
+
+- name: clock-verify | Require chronyc to succeed
+  ansible.builtin.fail:
+    msg: >-
+      engineserv: chronyc -n tracking failed:
+      {{ (engineserv_chronyc.stderr if engineserv_chronyc.stderr | trim else engineserv_chronyc.stdout) | trim }}
+  when: engineserv_chronyc.rc != 0
+
+- name: clock-verify | Parse chrony's tracking report
+  ansible.builtin.set_fact:
+    engineserv_clock: "{{ engineserv_chronyc.stdout | chrony_tracking }}"
+
+- name: clock-verify | Require a normal leap status
+  ansible.builtin.fail:
+    msg: "engineserv: chrony reports leap status {{ engineserv_clock.leap_status }}; it must be Normal"
+  when: engineserv_clock.leap_status != 'Normal'
+
+- name: clock-verify | Require the system time to be near its source
+  ansible.builtin.fail:
+    msg: >-
+      engineserv: chrony reports the system time {{ '%.9f' | format(engineserv_clock.offset_seconds | abs) }}
+      seconds off its source; the limit is {{ engineserv_clock_max_offset }} seconds
+  when: engineserv_clock.offset_seconds | abs >= engineserv_clock_max_offset | float

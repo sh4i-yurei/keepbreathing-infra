@@ -1,12 +1,13 @@
 # journal_gateway
 
 The `journal-gateway.yml` play prepares the hub's public client certificate, then
-installs gatewayd on `web`, `mail`, `control`, and `vaultserv`. Its private server
+installs gatewayd on `web`, `mail`, `control`, and `vaultserv`. The `engineserv.yml` play
+applies the same role to `engineserv`. Its private server
 key stays on each source. The source's public server certificate is copied to
 `/etc/journal_pull/servers/<host>.crt` on the hub. The gateway socket binds only
 the IP in that source's `host_vars` and firewalld allows only the same sources
 as its node exporter. The role checks client certificates by default. Decision
-58 disables that check on AlmaLinux 10 vaultserv, where gatewayd lacks the
+58 disables that check on AlmaLinux 10 vaultserv and engineserv, where gatewayd lacks the
 feature, while HTTPS and the hub-only firewall rule remain. The role verifies
 package versions, options, socket, firewall, and the expected HTTP response
 with and without the hub's client certificate.

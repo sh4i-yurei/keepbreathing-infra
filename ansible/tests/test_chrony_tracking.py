@@ -6,11 +6,8 @@ from ansible.errors import AnsibleFilterError
 from load_source import load_source
 
 
-tracking = (
-    load_source("ansible/filter_plugins/chrony_tracking.py")
-    .FilterModule()
-    .filters()["chrony_tracking"]
-)
+chrony_plugin = load_source("ansible/filter_plugins/chrony_tracking.py")
+tracking = chrony_plugin.chrony_tracking
 R3 = "\n".join(
     (
         "Reference ID    : C0A80401 (192.168.4.1)",
@@ -51,6 +48,14 @@ def test_fast_tracking() -> None:
             R3.replace("seconds slow", "seconds ahead"),
             "chrony_tracking: cannot read the System time line: System time     : 0.000069744 seconds ahead of NTP time",
         ),
+        (
+            R3.replace("of NTP time", "of NTP time: 1"),
+            "chrony_tracking: cannot read the System time line: System time     : 0.000069744 seconds slow of NTP time: 1",
+        ),
+        (
+            R3.replace(": 0.000069744", ": ahead: 0.000069744"),
+            "chrony_tracking: cannot read the System time line: System time     : ahead: 0.000069744 seconds slow of NTP time",
+        ),
         (None, "chrony_tracking expects the text of chronyc -n tracking"),
     ],
 )
@@ -76,5 +81,23 @@ def test_padded_lines_and_first_occurrences() -> None:
 def test_empty_leap_status() -> None:
     assert tracking(R3.replace("Leap status     : Normal", "Leap status     :")) == {
         "leap_status": "",
+        "offset_seconds": -0.000069744,
+    }
+
+
+def test_leap_status_keeps_text_after_first_colon() -> None:
+    assert tracking(
+        R3.replace("Leap status     : Normal", "Leap status     : Normal: pending")
+    ) == {
+        "leap_status": "Normal: pending",
+        "offset_seconds": -0.000069744,
+    }
+
+
+def test_ansible_finds_the_filter_by_name() -> None:
+    filters = chrony_plugin.FilterModule().filters()
+    assert sorted(filters) == ["chrony_tracking"]
+    assert filters["chrony_tracking"](R3) == {
+        "leap_status": "Normal",
         "offset_seconds": -0.000069744,
     }

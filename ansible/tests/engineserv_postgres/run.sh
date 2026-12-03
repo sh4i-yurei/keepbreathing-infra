@@ -211,7 +211,9 @@ as_user podman create --name engineserv-postgres "$image" >"$work/stale-id"
 play role "$work/stale.log" pgtest || fail 'stale container replacement failed'
 [[ $(printf 'SELECT id FROM driver_row;\n' | psql_local -d engine) == 7 ]] || fail 'row did not survive restart'
 [[ $(stat -c %Y /srv/pgtest-data/postgres/18/docker/PG_VERSION) == "$marker_before" ]] || fail 'cluster was reinitialised'
-[[ $(as_user podman inspect -f '{{.PodName}}' engineserv-postgres) == engineserv ]] || fail 'replacement container left the pod'
+container_pod_id=$(as_user podman container inspect -f '{{.Pod}}' engineserv-postgres) || fail 'replacement container left the pod'
+pod_id=$(as_user podman pod inspect -f '{{.Id}}' engineserv) || fail 'replacement container left the pod'
+[[ -n $container_pod_id && -n $pod_id && $container_pod_id == "$pod_id" ]] || fail 'replacement container left the pod'
 printf 'PASS 18 stale container replacement\n'
 
 active_before=$(as_user systemctl --user show -p ActiveEnterTimestamp --value engineserv-pod.service)

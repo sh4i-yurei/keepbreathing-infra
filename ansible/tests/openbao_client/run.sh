@@ -30,6 +30,12 @@ if [[ -e /usr/local/bin/openbao-podman-secret || -L /usr/local/bin/openbao-podma
   fail '/usr/local/bin/openbao-podman-secret already exists'
 fi
 if [[ -e /etc/openbao || -L /etc/openbao ]]; then fail '/etc/openbao already exists'; fi
+if [[ -e /usr/local/sbin/systemd-run || -L /usr/local/sbin/systemd-run ]]; then
+  fail '/usr/local/sbin/systemd-run already exists'
+fi
+if compgen -G '/run/openbao-credential-check.*' >/dev/null; then
+  fail 'an /run/openbao-credential-check.* folder already exists'
+fi
 credential_paths=(/etc/credstore.encrypted/credsvc-role-id /etc/credstore.encrypted/credsvc-secret-id
   /etc/credstore.encrypted/credtwo-role-id /etc/credstore.encrypted/credtwo-secret-id
   /usr/local/libexec/openbao-credential-check)
@@ -1157,6 +1163,20 @@ held=$(files_holding "$patterns/app-key-body" /home/tbclient /etc /tmp /var/tmp)
 printf 'digest journal: %s lines, neither the ntfy token nor the App key\n' "$digest_journal_lines"
 stop_digest_standin
 # An AppRole's ids as host-key systemd credentials (EngineServ's credentials step)
+undo_systemd_run_standin() { rm -f -- /usr/local/sbin/systemd-run; }
+install -o root -g root -m 0755 /dev/stdin /usr/local/sbin/systemd-run <<'SH'
+#!/bin/bash
+for arg in "$@"; do
+  case "$arg" in
+    --pipe|-P|--pipe=*)
+      printf '%s\n' 'Failed to start transient service unit: Connection reset by peer' >&2
+      exit 1
+      ;;
+  esac
+done
+exec /usr/bin/systemd-run "$@"
+SH
+undo_add 'remove systemd-run stand-in' undo_systemd_run_standin
 credential_saved=0
 printf '%s\n' "$credential_saved" >"$work/cred-saved-count"
 credential_store_existed=0
@@ -1232,6 +1252,7 @@ PY
 
 play credential
 credential_message "$last_play_log" 'changed: [localhost]'
+if compgen -G '/run/openbao-credential-check.*' >/dev/null; then fail "the transient unit's answer folder must be removed"; fi
 credential_files credsvc
 status=$(api GET auth/approle/role/credsvc/role-id admin_token)
 [[ $status == 200 ]] || fail 'credsvc role ID read must answer 200'
@@ -1292,6 +1313,7 @@ play credential
 stop_proxy
 start_proxy 198.51.100.7
 credential_failure_contains credsvc-wrong-address "credsvc's credentials did not sign in: 400 source address" 'unauthorized by CIDR restrictions'
+if compgen -G '/run/openbao-credential-check.*' >/dev/null; then fail "the transient unit's answer folder must be removed"; fi
 stop_proxy
 start_proxy 192.0.2.10
 
@@ -1330,6 +1352,7 @@ play_fails missing-approle credential 'the AppRole nosuchsvc must exist before i
 play_fails unsafe-approle credential 'openbao_config_credential_approle must match ^[a-z][a-z0-9-]*$' -e openbao_config_credential_approle=Bad_Name
 
 rm -- "${credential_paths[@]}"
+undo_systemd_run_standin
 play config
 stop_proxy
 

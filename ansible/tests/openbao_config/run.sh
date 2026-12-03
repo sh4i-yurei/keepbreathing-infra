@@ -717,6 +717,120 @@ play verify -e "@$work/consumers.json" -e "$wide_cidrs"
 play role -e "@$work/consumers.json"
 no_ansible_tokens 'IPv6 network comparison'
 
+# A files: false entry may carry its own bound addresses; every other entry keeps the shared list.
+python3 - "$work/consumers.json" "$work/bound.json" <<'PY'
+import json, sys
+data = json.load(open(sys.argv[1]))
+data['openbao_approles'].append({'name': 'boundsvc', 'files': False,
+                                'bound_cidrs': ['198.51.100.7/32', '2001:db8::7/128']})
+with open(sys.argv[2], 'w') as stream:
+    json.dump(data, stream)
+PY
+bound_list=$work/bound.json
+bound_role() {
+  api_expect 200 'boundsvc AppRole read' GET auth/approle/role/boundsvc admin_token
+  BOUND_EXPECTED=$1 python3 - "$work/api.json" <<'PY' || fail 'boundsvc AppRole bound addresses must match'
+import json, os, sys
+actual = json.load(open(sys.argv[1]))['data']
+expected = json.loads(os.environ['BOUND_EXPECTED'])
+assert actual['secret_id_bound_cidrs'] == expected['secret_id_bound_cidrs']
+assert actual['token_bound_cidrs'] == expected['token_bound_cidrs']
+PY
+}
+bound_original='{"secret_id_bound_cidrs":["198.51.100.7/32","2001:db8::7/128"],"token_bound_cidrs":["198.51.100.7","2001:db8::7"]}'
+bound_updated='{"secret_id_bound_cidrs":["198.51.100.8/32"],"token_bound_cidrs":["198.51.100.8"]}'
+play role -e "@$bound_list"
+bound_role "$bound_original"
+api_expect 200 'testsvc keeps shared addresses' GET auth/approle/role/testsvc admin_token
+python3 - "$work/api.json" <<'PY' || fail 'testsvc must keep the shared bound addresses'
+import json, sys
+assert json.load(open(sys.argv[1]))['data']['secret_id_bound_cidrs'] == ['192.0.2.10/32', '2001:db8::10/128']
+PY
+api_expect 200 'boundsvc role ID' GET auth/approle/role/boundsvc/role-id admin_token
+python3 - "$work/api.json" "$work/bound-role-id" <<'PY'
+import json, pathlib, sys
+pathlib.Path(sys.argv[2]).write_text(json.load(open(sys.argv[1]))['data']['role_id'])
+PY
+api_expect 200 'boundsvc secret ID' POST auth/approle/role/boundsvc/secret-id admin_token
+python3 - "$work/api.json" "$work/bound-secret-id" <<'PY'
+import json, pathlib, sys
+pathlib.Path(sys.argv[2]).write_text(json.load(open(sys.argv[1]))['data']['secret_id'])
+PY
+bound_body() {
+  python3 - "$work" <<'PY'
+import json, pathlib, sys
+work = pathlib.Path(sys.argv[1])
+print(json.dumps({'role_id': (work / 'bound-role-id').read_text(),
+                  'secret_id': (work / 'bound-secret-id').read_text()}))
+PY
+}
+api_address=198.51.100.7 api_expect 200 'boundsvc allowed sign-in' POST auth/approle/login '' "$(bound_body)"
+api_address=198.51.100.7 revoke_consumer
+api_address=192.0.2.10 api_expect 400 'boundsvc refused sign-in' POST auth/approle/login '' "$(bound_body)"
+grep -Fq 'source address \"192.0.2.10\" unauthorized by CIDR restrictions on the role' "$work/api.json" || fail 'boundsvc must refuse the shared address'
+play role -e "@$bound_list"
+recap "$last_play_log" 0
+play verify -e "@$bound_list"
+
+python3 - "$bound_list" <<'PY'
+import json, sys
+path = sys.argv[1]
+data = json.load(open(path))
+data['openbao_approles'][-1]['bound_cidrs'] = ['198.51.100.8/32']
+with open(path, 'w') as stream:
+    json.dump(data, stream)
+PY
+play role --check --diff -e "@$bound_list"
+grep -Fq '"msg": "openbao_config would write the AppRole boundsvc"' "$last_play_log" || fail 'check mode must report boundsvc address change'
+bound_role "$bound_original"
+play role -e "@$bound_list"
+bound_role "$bound_updated"
+api_expect 204 'drift boundsvc AppRole' POST auth/approle/role/boundsvc admin_token '{"secret_id_bound_cidrs":["192.0.2.10/32"]}'
+play_fails boundsvc-drift verify 'the AppRole boundsvc must have the settings decision 51 sets' -e "@$bound_list"
+play role -e "@$bound_list"
+bound_role "$bound_updated"
+play verify -e "@$bound_list"
+
+bound_refusal() {
+  local label=$1 message=$2
+  shift 2
+  play_fails "$label" role "$message" "$@"
+  bound_role "$bound_updated"
+}
+python3 - "$bound_list" <<'PY'
+import json, sys
+path = sys.argv[1]
+data = json.load(open(path))
+data['openbao_approles'][0]['bound_cidrs'] = ['198.51.100.7/32']
+with open(path, 'w') as stream:
+    json.dump(data, stream)
+PY
+bound_refusal bound-with-files 'openbao_approles entry testsvc may set bound_cidrs only with files: false, because its files sign in from openbao_self_address' -e "@$bound_list"
+python3 - "$bound_list" <<'PY'
+import json, sys
+path = sys.argv[1]
+data = json.load(open(path))
+del data['openbao_approles'][0]['bound_cidrs']
+data['openbao_approles'][-1]['bound_cidrs'] = []
+with open(path, 'w') as stream:
+    json.dump(data, stream)
+PY
+bound_refusal empty-bound 'openbao_approles entry boundsvc must be bound to at least one address, because an AppRole with no bound address accepts a sign-in from anywhere' -e "@$bound_list"
+python3 - "$bound_list" <<'PY'
+import json, sys
+path = sys.argv[1]
+data = json.load(open(path))
+data['openbao_approles'][-1]['bound_cidrs'] = ['10.0.0.1/8', '2001:DB8::7/128']
+with open(path, 'w') as stream:
+    json.dump(data, stream)
+PY
+bound_refusal noncanonical-bound 'openbao_approles entry boundsvc lists 10.0.0.1/8, 2001:DB8::7/128 as bound addresses, and each must be a network in canonical form such as 192.0.2.10/32 or 2001:db8::10/128' -e "@$bound_list"
+bound_refusal noncanonical-shared 'openbao_approles entry testsvc lists 198.51.100.7 as bound addresses, and each must be a network in canonical form such as 192.0.2.10/32 or 2001:db8::10/128' -e "@$work/consumers.json" -e '{"openbao_approle_bound_cidrs":["198.51.100.7"]}'
+play role -e "@$work/consumers.json"
+api_expect 404 'boundsvc AppRole removal' GET auth/approle/role/boundsvc admin_token
+api_expect 404 'boundsvc policy removal' GET sys/policies/acl/boundsvc admin_token
+no_ansible_tokens 'per-consumer bound addresses'
+
 api_expect 200 'read ansible policy before reserved names' GET sys/policies/acl/ansible admin_token
 cp "$work/api.json" "$work/ansible-policy.json"
 for name in ansible keepbreath0 default root; do

@@ -188,6 +188,30 @@
   reason: "The verify file's exact text is unspecified; each variant uploads small content under verify/ and checks the restored SHA-1 matches its first upload."
 - mutant: ansible.roles.b2_bucket.files.b2_verify.x_verify__mutmut_46
   reason: "The verify file's exact text is unspecified; each variant uploads small content under verify/ and checks the restored SHA-1 matches its first upload."
+- mutant: ansible.roles.openbao_config.files.openbao-credential-check.x_post__mutmut_2
+  reason: "OpenBao parses a JSON request body whatever its Content-Type; on the pinned image, logins and role writes sent as application/x-www-form-urlencoded with a JSON body succeeded, so the same request is accepted."
+- mutant: ansible.roles.openbao_config.files.openbao-credential-check.x_post__mutmut_3
+  reason: "HTTP header names are case insensitive, and urllib capitalizes every request header name before sending; OpenBao receives the same header."
+- mutant: ansible.roles.openbao_config.files.openbao-credential-check.x_post__mutmut_4
+  reason: "HTTP header names are case insensitive, and urllib capitalizes every request header name before sending; OpenBao receives the same header."
+- mutant: ansible.roles.openbao_config.files.openbao-credential-check.x_post__mutmut_5
+  reason: "OpenBao parses a JSON request body whatever its Content-Type; on the pinned image, logins and role writes sent as application/x-www-form-urlencoded with a JSON body succeeded, so the same request is accepted."
+- mutant: ansible.roles.openbao_config.files.openbao-credential-check.x_post__mutmut_6
+  reason: "OpenBao parses a JSON request body whatever its Content-Type; on the pinned image, logins and role writes sent as application/x-www-form-urlencoded with a JSON body succeeded, so the same request is accepted."
+- mutant: ansible.roles.openbao_config.files.openbao-credential-check.x_post__mutmut_9
+  reason: "HTTP header names are case insensitive, and urllib capitalizes every request header name before sending; OpenBao receives the same header."
+- mutant: ansible.roles.openbao_config.files.openbao-credential-check.x_post__mutmut_10
+  reason: "HTTP header names are case insensitive, and urllib capitalizes every request header name before sending; OpenBao receives the same header."
+- mutant: ansible.roles.openbao_config.files.openbao-credential-check.x_post__mutmut_15
+  reason: "urllib's Request.get_method returns POST when data is given and no method is set, so the same POST goes out."
+- mutant: ansible.roles.openbao_config.files.openbao-credential-check.x_post__mutmut_19
+  reason: "urllib's Request.get_method returns POST when data is given and no method is set, so the same POST goes out."
+- mutant: ansible.roles.openbao_config.files.openbao-credential-check.x_post__mutmut_24
+  reason: "The changed timeout only alters the internal wait bound; no response-time threshold is part of the check's public contract."
+- mutant: ansible.roles.openbao_config.files.openbao-credential-check.x_post__mutmut_26
+  reason: "The changed timeout only alters the internal wait bound; no response-time threshold is part of the check's public contract."
+- mutant: ansible.roles.openbao_config.files.openbao-credential-check.x_post__mutmut_27
+  reason: "The changed timeout only alters the internal wait bound; no response-time threshold is part of the check's public contract."
 - mutant: ansible.roles.ticket_band.files.ticket-digest.x_app_key__mutmut_6
   reason: "Omitting subprocess check uses its default false value, so a failing reader produces the same public error."
 - mutant: ansible.roles.ticket_band.files.ticket-digest.x_app_key__mutmut_11

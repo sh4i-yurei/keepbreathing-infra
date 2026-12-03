@@ -61,6 +61,7 @@ def test_play_order_and_hosts() -> None:
         "EngineServ's exporters and journal gateway",
         "EngineServ",
         "EngineServ's container exporter",
+        "EngineServ's OpenBao credentials",
     ]
     listed = run("ansible-playbook", "playbooks/engineserv.yml", "--list-tasks")
     assert listed.returncode == 0, listed.stdout + listed.stderr
@@ -83,7 +84,7 @@ def test_play_order_and_hosts() -> None:
         for role in ("node_exporter", "journal_gateway")
     )
     assert not any(task.startswith("podman_exporter : ") for task in services)
-    exporter = play_tasks(listed.stdout, titles[-1])
+    exporter = play_tasks(listed.stdout, "EngineServ's container exporter")
     assert exporter and all(task.startswith("podman_exporter : ") for task in exporter)
     for forbidden in (
         "openbao_client",

@@ -430,6 +430,10 @@ for name in testsvc othersvc; do
     grep -Fq "\"msg\": \"$message\"" "$last_play_log" || fail "missing check-mode message: $message"
   done
 done
+play role --check --diff -e '{"openbao_policies":[{"name":"polone"}],"openbao_approles":[{"name":"multisvc","files":false,"policies":["polone"]}]}'
+reports "$last_play_log" 'openbao_config would write the policy polone'
+reports "$last_play_log" 'openbao_config would write the AppRole multisvc'
+if grep -Fq 'openbao_config would write the policy multisvc' "$last_play_log"; then fail 'multisvc has no policy of its own'; fi
 play role --check --diff -e "@$restore_list"
 check_restore_report "$last_play_log"
 # With JWT roles listed, check mode also reports jwt/. Nothing contacts the issuer before OpenBao runs.
@@ -830,6 +834,137 @@ play role -e "@$work/consumers.json"
 api_expect 404 'boundsvc AppRole removal' GET auth/approle/role/boundsvc admin_token
 api_expect 404 'boundsvc policy removal' GET sys/policies/acl/boundsvc admin_token
 no_ansible_tokens 'per-consumer bound addresses'
+
+# An entry may carry named policies from openbao_policies instead of its own.
+printf '%s\n' '{"openbao_policies":[{"name":"polone"},{"name":"poltwo","extra_paths":[{"path":"secret/data/shared/item","capabilities":["read"]}]}],"openbao_approles":[{"name":"testsvc","account":"bctest"},{"name":"othersvc","account":"bctest"},{"name":"multisvc","files":false,"policies":["poltwo","polone"]}]}' >"$work/named.json"
+named=$work/named.json
+play role -e "@$named"
+api_expect 200 'polone policy' GET sys/policies/acl/polone admin_token
+python3 - "$work/api.json" <<'PY' || fail 'polone policy text differs'
+import json, sys
+assert json.load(open(sys.argv[1]))['data']['policy'] == 'path "secret/data/polone/*" {\n  capabilities = ["read"]\n}\n'
+PY
+api_expect 200 'poltwo policy' GET sys/policies/acl/poltwo admin_token
+python3 - "$work/api.json" <<'PY' || fail 'poltwo policy text differs'
+import json, sys
+assert json.load(open(sys.argv[1]))['data']['policy'] == 'path "secret/data/poltwo/*" {\n  capabilities = ["read"]\n}\n\npath "secret/data/shared/item" {\n  capabilities = ["read"]\n}\n'
+PY
+api_expect 200 'multisvc AppRole' GET auth/approle/role/multisvc admin_token
+python3 - "$work/api.json" <<'PY' || fail 'multisvc must carry both named policies'
+import json, sys
+assert sorted(json.load(open(sys.argv[1]))['data']['token_policies']) == ['polone', 'poltwo']
+PY
+api_expect 404 'multisvc has no own policy' GET sys/policies/acl/multisvc admin_token
+api_expect 200 'testsvc AppRole' GET auth/approle/role/testsvc admin_token
+python3 - "$work/api.json" <<'PY' || fail 'testsvc policy must remain its own'
+import json, sys
+assert json.load(open(sys.argv[1]))['data']['token_policies'] == ['testsvc']
+PY
+api_expect 200 'multisvc role ID' GET auth/approle/role/multisvc/role-id admin_token
+python3 - "$work/api.json" "$work/multisvc-role-id" <<'PY'
+import json, pathlib, sys
+pathlib.Path(sys.argv[2]).write_text(json.load(open(sys.argv[1]))['data']['role_id'])
+PY
+api_expect 200 'multisvc secret ID' POST auth/approle/role/multisvc/secret-id admin_token
+python3 - "$work/api.json" "$work/multisvc-secret-id" <<'PY'
+import json, pathlib, sys
+pathlib.Path(sys.argv[2]).write_text(json.load(open(sys.argv[1]))['data']['secret_id'])
+PY
+api_expect 200 'multisvc sign-in' POST auth/approle/login '' "$(python3 - "$work/multisvc-role-id" "$work/multisvc-secret-id" <<'PY'
+import json, pathlib, sys
+print(json.dumps({'role_id': pathlib.Path(sys.argv[1]).read_text(), 'secret_id': pathlib.Path(sys.argv[2]).read_text()}))
+PY
+)"
+python3 - "$work/api.json" <<'PY' || fail 'multisvc sign-in must carry default and both named policies'
+import json, sys
+assert sorted(json.load(open(sys.argv[1]))['auth']['policies']) == ['default', 'polone', 'poltwo']
+PY
+revoke_consumer
+play role -e "@$named"
+recap "$last_play_log" 0
+play verify -e "@$named"
+play role --check -e "@$named"
+if grep -Fq 'openbao_config would write' "$last_play_log"; then fail 'unchanged named policies must have no writes'; fi
+python3 - "$named" <<'PY'
+import json, sys
+path = sys.argv[1]
+data = json.load(open(path))
+data['openbao_approles'][-1]['policies'] = ['polone']
+with open(path, 'w') as stream: json.dump(data, stream)
+PY
+play role --check -e "@$named"
+reports "$last_play_log" 'openbao_config would write the AppRole multisvc'
+api_expect 200 'multisvc unchanged in check mode' GET auth/approle/role/multisvc admin_token
+python3 - "$work/api.json" <<'PY' || fail 'check mode changed multisvc'
+import json, sys
+assert sorted(json.load(open(sys.argv[1]))['data']['token_policies']) == ['polone', 'poltwo']
+PY
+play role -e "@$named"
+api_expect 200 'multisvc one policy' GET auth/approle/role/multisvc admin_token
+python3 - "$work/api.json" <<'PY' || fail 'multisvc must carry polone alone'
+import json, sys
+assert json.load(open(sys.argv[1]))['data']['token_policies'] == ['polone']
+PY
+api_expect 200 'poltwo remains listed' GET sys/policies/acl/poltwo admin_token
+api_expect 204 'drift multisvc AppRole' POST auth/approle/role/multisvc admin_token '{"token_policies":["polone","poltwo"]}'
+play_fails named-approle-drift verify 'the AppRole multisvc must have the settings decision 51 sets' -e "@$named"
+play role -e "@$named"
+play verify -e "@$named"
+api_expect 204 'drift polone policy' POST sys/policies/acl/polone admin_token '{"policy":"path \"secret/data/*\" { capabilities = [\"read\"] }"}'
+play_fails named-policy-drift verify 'the policy polone must match openbao_policies' -e "@$named"
+play role -e "@$named"
+api_expect 200 'polone restored' GET sys/policies/acl/polone admin_token
+python3 - "$work/api.json" <<'PY' || fail 'polone policy was not restored'
+import json, sys
+assert json.load(open(sys.argv[1]))['data']['policy'] == 'path "secret/data/polone/*" {\n  capabilities = ["read"]\n}\n'
+PY
+api_expect 204 'create stale multisvc policy' POST sys/policies/acl/multisvc admin_token '{"policy":"path \"secret/data/multisvc/*\" { capabilities = [\"read\"] }"}'
+play role --check -e "@$named"
+reports "$last_play_log" 'openbao_config would delete the policy multisvc'
+play role -e "@$named"
+api_expect 404 'stale multisvc policy removed' GET sys/policies/acl/multisvc admin_token
+python3 - "$named" <<'PY'
+import json, sys
+path = sys.argv[1]
+data = json.load(open(path))
+data['openbao_policies'] = data['openbao_policies'][:1]
+with open(path, 'w') as stream: json.dump(data, stream)
+PY
+play role --check -e "@$named"
+reports "$last_play_log" 'openbao_config would delete the policy poltwo'
+play role -e "@$named"
+api_expect 404 'unlisted poltwo removed' GET sys/policies/acl/poltwo admin_token
+named_refusal() {
+  local label=$1 message=$2 mutation=$3
+  python3 - "$named" "$work/named-invalid.json" "$mutation" <<'PY'
+import json, sys
+data = json.load(open(sys.argv[1]))
+mutation = json.loads(sys.argv[3])
+if 'policy' in mutation:
+    data['openbao_policies'].append(mutation['policy'])
+else:
+    data['openbao_approles'][-1].update(mutation['approle'])
+with open(sys.argv[2], 'w') as stream: json.dump(data, stream)
+PY
+  play_fails "$label" role "$message" -e "@$work/named-invalid.json"
+  api_expect 200 "$label leaves multisvc unchanged" GET auth/approle/role/multisvc admin_token
+  python3 - "$work/api.json" <<'PY' || fail 'refusal changed multisvc AppRole'
+import json, sys
+assert json.load(open(sys.argv[1]))['data']['token_policies'] == ['polone']
+PY
+}
+named_refusal named-empty 'openbao_approles entry multisvc must list at least one policy in policies' '{"approle":{"policies":[]}}'
+named_refusal named-unknown 'openbao_approles entry multisvc may list only policies that openbao_policies names' '{"approle":{"policies":["nosuch"]}}'
+named_refusal named-extra 'openbao_approles entry multisvc may not set extra_paths with policies, because it has no policy of its own' '{"approle":{"extra_paths":[{"path":"secret/data/shared/item","capabilities":["read"]}]}}'
+named_refusal named-bad-name 'openbao_policies names must match ^[a-z][a-z0-9-]*$' '{"policy":{"name":"Bad_Name"}}'
+named_refusal named-reserved 'openbao_policies must not name ansible, keepbreath0, default or root' '{"policy":{"name":"root"}}'
+named_refusal named-clash 'openbao_approles, openbao_jwt_roles and openbao_policies names must be unique across all three, because each names a policy' '{"policy":{"name":"testsvc"}}'
+named_refusal named-path 'entry polthree may list only extra paths whose every segment is + or matches ^[a-z0-9][a-z0-9._-]*$' '{"policy":{"name":"polthree","extra_paths":[{"path":"secret/data/../x","capabilities":["read"]}]}}'
+named_refusal named-duplicate 'openbao_approles entry multisvc must list each policy in policies once' '{"approle":{"policies":["polone","polone"]}}'
+play role -e "@$work/consumers.json"
+api_expect 404 'multisvc AppRole removed' GET auth/approle/role/multisvc admin_token
+api_expect 404 'polone policy removed' GET sys/policies/acl/polone admin_token
+no_ansible_tokens 'named policies'
 
 api_expect 200 'read ansible policy before reserved names' GET sys/policies/acl/ansible admin_token
 cp "$work/api.json" "$work/ansible-policy.json"
@@ -1822,7 +1957,7 @@ refused_before_sign_in "$last_play_log" 'a badly shaped JWT role name'
 play_fails jwt-reserved-name role 'openbao_jwt_roles must not name ansible, keepbreath0, default or root' \
   "${jwt_args[@]}" -e "$(bad_entry default '{"repository_id":"1"}' '[]')"
 refused_before_sign_in "$last_play_log" 'a reserved JWT role name'
-play_fails jwt-shared-name role 'openbao_approles and openbao_jwt_roles names must be unique across both, because each names a policy' \
+play_fails jwt-shared-name role 'openbao_approles, openbao_jwt_roles and openbao_policies names must be unique across all three, because each names a policy' \
   "${jwt_args[@]}" -e "$(bad_entry testsvc '{"repository_id":"1"}' '[]')"
 refused_before_sign_in "$last_play_log" 'a JWT role name an AppRole also uses'
 play_fails jwt-no-claims role 'openbao_jwt_roles entry test-empty must bind at least one claim, and every claim value must be a non-empty string or a non-empty list of non-empty strings' \

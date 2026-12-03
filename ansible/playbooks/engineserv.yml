@@ -48,3 +48,25 @@
   roles:
     - role: podman_exporter
       when: podman_exporter_enabled | default(false) | bool
+
+# engineserv_openbao_approles lists the AppRoles held here; engineserv_reissue_secret_ids
+# lists the ones whose secret IDs this run rotates.
+- name: EngineServ's OpenBao credentials
+  hosts: engineserv
+  gather_facts: false
+  tasks:
+    - name: Keep each EngineServ AppRole's systemd credentials
+      ansible.builtin.include_role:
+        name: openbao_config
+        tasks_from: systemd-credential
+      loop: "{{ engineserv_openbao_approles | default([]) }}"
+      loop_control:
+        loop_var: engineserv_approle
+      vars:
+        openbao_config_credential_approle: "{{ engineserv_approle }}"
+        openbao_config_credential_openbao_host: hub
+        openbao_config_credential_address: "{{ openbao_address }}"
+        openbao_config_credential_reissue: "{{ engineserv_approle in (engineserv_reissue_secret_ids | default([])) }}"
+        openbao_port: "{{ hostvars['hub'].openbao_port }}" # noqa: var-naming[no-role-prefix] - handoff interface
+        openbao_self_address: "{{ hostvars['hub'].openbao_self_address }}" # noqa: var-naming[no-role-prefix] - handoff interface
+        openbao_ansible_password: "{{ hostvars['hub'].openbao_ansible_password }}" # noqa: var-naming[no-role-prefix] - handoff interface

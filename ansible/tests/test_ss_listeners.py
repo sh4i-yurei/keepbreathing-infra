@@ -1,21 +1,21 @@
 """Check which port 5432 listeners EngineServ may keep."""
 
-import importlib.util
-from pathlib import Path
+import re
 
 import pytest
 from ansible.errors import AnsibleFilterError
 
+from load_source import load_source
 
-FILTER = Path(__file__).resolve().parents[1] / "filter_plugins" / "ss_listeners.py"
+
+ss_listeners_plugin = load_source("ansible/filter_plugins/ss_listeners.py")
 TAILNET = ["100.107.182.46", "fd7a:115c:a1e0::1331:b62f"]
 
 
 def listeners(lines: str, port: int = 5432) -> list[str]:
-    spec = importlib.util.spec_from_file_location("ss_listeners", FILTER)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module.FilterModule().filters()["ss_listeners"](lines, port, TAILNET)
+    return ss_listeners_plugin.FilterModule().filters()["ss_listeners"](
+        lines, port, TAILNET
+    )
 
 
 def line(address: str, process: str | None = None) -> str:
@@ -71,3 +71,35 @@ def test_reject_malformed_line() -> None:
         AnsibleFilterError, match="ss_listeners: cannot read line: garbage"
     ):
         listeners("garbage")
+
+
+def test_allow_plain_pasta_on_loopback() -> None:
+    assert listeners(line("127.0.0.1:5432", "pasta")) == []
+
+
+def test_blank_line_and_other_port_do_not_end_the_check() -> None:
+    sample = "\n".join(
+        [
+            line("127.0.0.1:5432", "pasta.avx2"),
+            "",
+            line("127.0.0.1:55433", "pasta.avx2"),
+            line("0.0.0.0:5432", "postgres"),
+        ]
+    )
+    assert listeners(sample) == ["0.0.0.0:5432 postgres"]
+
+
+@pytest.mark.parametrize(
+    "row",
+    [
+        "LISTEN 0 4096 0.0.0.0:postgresql 0.0.0.0:*",
+        "LISTEN 0 4096 0.0.0.0:5432 0.0.0.0:* garbage",
+        "LISTEN 0 4096 0.0.0.0:5432 0.0.0.0:* users:((garbage))",
+        'LISTEN 0 4096 127.0.0.1:5432 0.0.0.0:* users:(("pasta",pid=888,fd=32)',
+    ],
+)
+def test_reject_unreadable_listener(row: str) -> None:
+    with pytest.raises(
+        AnsibleFilterError, match=re.escape(f"ss_listeners: cannot read line: {row}")
+    ):
+        listeners(row)

@@ -11,7 +11,7 @@ _IDENTIFIER = r"[a-zA-Z_][a-zA-Z0-9_]*"
 _LABEL = rf"(?:{_IDENTIFIER}|{_KEY_STRING}){_BLANK}={_BLANK}{_STRING}"
 _LABELS = rf"{_BLANK}(?:{_LABEL}(?:{_BLANK},{_BLANK}{_LABEL})*{_BLANK},?)?{_BLANK}"
 _NUMBER = r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?"
-_SPECIAL = r"(?i:[+-]?(?:nan|inf|infinity))"
+_SPECIAL = r"(?i:nan|[+-]?(?:inf|infinity))"
 _VALUE = rf"(?:{_NUMBER}|{_SPECIAL})"
 _SAMPLE = re.compile(
     rf"podman_container_state(?:{_BLANK}\{{(?P<labels>{_LABELS})\}}{_BLANK}|[ \t]+)"
@@ -50,8 +50,12 @@ def podman_container_states(text):
         if sample is None:
             raise AnsibleFilterError(f"podman_container_states: cannot parse {line}")
         timestamp = sample.group("timestamp")
-        if timestamp is not None and not -(2**63) <= int(timestamp) <= 2**63 - 1:
-            raise AnsibleFilterError(f"podman_container_states: cannot parse {line}")
+        if timestamp is not None:
+            digits = timestamp[1:] if timestamp[0] in "+-" else timestamp
+            if len(digits) > 19 or not -(2**63) <= int(timestamp) <= 2**63 - 1:
+                raise AnsibleFilterError(
+                    f"podman_container_states: cannot parse {line}"
+                )
 
         labels = {}
         body = (sample.group("labels") or "").strip(" \t")

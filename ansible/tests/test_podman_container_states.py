@@ -136,8 +136,17 @@ def test_input_type(value):
         'podman_container_state{name="a"} 0x1p1',
         'podman_container_state{name="a"} 2 9223372036854775808',
         'podman_container_state{name="a"} 2 -9223372036854775809',
+        'podman_container_state{name="a"} 2 ' + "0" * 20,
+        'podman_container_state{name="a"} 2 +' + "0" * 20,
+        'podman_container_state{name="a"} 2 -' + "0" * 20,
+        'podman_container_state{name="a"} 2 ' + "1" * 5000,
+        'podman_container_state{name="a"} 2 -' + "1" * 5000,
         'podman_container_state{""="x",name="a"} 2',
         "podman_container_state",
+        *(
+            f'podman_container_state{{name="a"}} {value}'
+            for value in ("+NaN", "-NaN", "+nan", "-nan")
+        ),
     ],
 )
 def test_invalid_syntax(line):
@@ -153,6 +162,7 @@ def test_invalid_syntax(line):
         "podman_container_state{} 2",
         "podman_container_state{ } 2",
         "podman_container_state 2",
+        'podman_container_state{Xname="a"} 2',
     ],
 )
 def test_no_name(line):

@@ -1,0 +1,31 @@
+---
+- name: Read EngineServ's Tailscale serve status
+  ansible.builtin.command: tailscale serve status --json
+  register: engineserv_serve_before
+  check_mode: false
+  changed_when: false
+
+- name: Find EngineServ's PostgreSQL TCP forward
+  ansible.builtin.set_fact:
+    engineserv_tcp_forward: >-
+      {{ (((engineserv_serve_before.stdout | from_json).get('TCP', {})).get('5432', {})).get('TCPForward', '')
+         if (((engineserv_serve_before.stdout | from_json).get('TCP', {})).get('5432', {})) is mapping
+         else '' }}
+
+- name: Predict EngineServ's PostgreSQL TCP forward
+  ansible.builtin.debug:
+    msg: Would forward tailnet TCP 5432 to 127.0.0.1:5432
+  changed_when: true
+  when: ansible_check_mode and engineserv_tcp_forward != '127.0.0.1:5432'
+
+- name: Forward tailnet TCP to EngineServ's loopback PostgreSQL port
+  ansible.builtin.command:
+    argv:
+      - tailscale
+      - serve
+      - --bg
+      - --yes
+      - --tcp=5432
+      - tcp://127.0.0.1:5432
+  changed_when: true
+  when: not ansible_check_mode and engineserv_tcp_forward != '127.0.0.1:5432'

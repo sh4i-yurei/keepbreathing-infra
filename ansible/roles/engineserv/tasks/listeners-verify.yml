@@ -1,0 +1,24 @@
+---
+- name: Verify EngineServ's PostgreSQL listeners
+  when: not ansible_check_mode
+  block:
+    - name: Read EngineServ's tailnet addresses
+      ansible.builtin.command: tailscale ip
+      register: engineserv_tailnet_ips
+      changed_when: false
+      become: true
+
+    - name: Read EngineServ's listening TCP sockets
+      ansible.builtin.command: ss -ltnpH
+      register: engineserv_listeners
+      changed_when: false
+      become: true
+
+    - name: Reject unexpected PostgreSQL listeners
+      ansible.builtin.assert:
+        that:
+          - engineserv_bad_listeners | length == 0
+        fail_msg: "engineserv: these listeners on port 5432 are not allowed: {{ engineserv_bad_listeners | join(', ') }}"
+        quiet: true
+      vars:
+        engineserv_bad_listeners: "{{ engineserv_listeners.stdout | ss_listeners(5432, engineserv_tailnet_ips.stdout_lines) }}"

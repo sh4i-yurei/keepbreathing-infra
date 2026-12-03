@@ -60,6 +60,7 @@ def test_play_order_and_hosts() -> None:
         "Access",
         "EngineServ's exporters and journal gateway",
         "EngineServ",
+        "EngineServ's container exporter",
     ]
     listed = run("ansible-playbook", "playbooks/engineserv.yml", "--list-tasks")
     assert listed.returncode == 0, listed.stdout + listed.stderr
@@ -72,15 +73,18 @@ def test_play_order_and_hosts() -> None:
         "engineserv : account | Create the container account",
     ]
     services = play_tasks(listed.stdout, titles[4])
-    for role in ("node_exporter", "podman_exporter", "journal_gateway"):
+    for role in ("node_exporter", "journal_gateway"):
         assert any(task.startswith(role + " : ") for task in services)
     assert [
         next(i for i, task in enumerate(services) if task.startswith(role + " : "))
-        for role in ("node_exporter", "podman_exporter", "journal_gateway")
+        for role in ("node_exporter", "journal_gateway")
     ] == sorted(
         next(i for i, task in enumerate(services) if task.startswith(role + " : "))
-        for role in ("node_exporter", "podman_exporter", "journal_gateway")
+        for role in ("node_exporter", "journal_gateway")
     )
+    assert not any(task.startswith("podman_exporter : ") for task in services)
+    exporter = play_tasks(listed.stdout, titles[-1])
+    assert exporter and all(task.startswith("podman_exporter : ") for task in exporter)
     for forbidden in (
         "openbao_client",
         "vaultwarden_backup",
@@ -101,6 +105,23 @@ def test_uuid_must_end_at_last_hex_digit(tmp_path: Path) -> None:
         "---\n- name: Validate EngineServ UUID\n  hosts: localhost\n  connection: local\n  gather_facts: false\n  become: false\n  roles:\n    - engineserv\n"
     )
     invalid = "4f849633-70d7-40d0-ace5-30cd44fff1b5x"
+    verifier_file = tmp_path / "verifiers.json"
+    verifier_file.write_text(
+        json.dumps(
+            {
+                "engineserv_database_verifiers": {
+                    name: "SCRAM-SHA-256$4096:9sQF7GUrv6Ab5t5/byJlZg==$W6LKiO5KrkehVEiBEy8nfFmcycQvsmn4AOrZYXbpUIE=:Nqd3cJNIKRalIW8KFbHD92piwCdOm7P2/o9bv0orVNs="
+                    for name in (
+                        "engine_migrate",
+                        "engine_runtime",
+                        "engine_inbox",
+                        "engine_backup",
+                    )
+                }
+            }
+        )
+    )
+    verifier_file.chmod(0o600)
     result = run(
         "ansible-playbook",
         "-i",
@@ -112,12 +133,14 @@ def test_uuid_must_end_at_last_hex_digit(tmp_path: Path) -> None:
         "baseline_container_user=esdtest",
         "-e",
         f"engineserv_data_uuid={invalid}",
+        "-e",
+        f"@{verifier_file}",
     )
     output = result.stdout + result.stderr
     assert result.returncode == 2, output
     headers = re.findall(r"^TASK \[(.*)\]", output, flags=re.MULTILINE)
     assert headers == [
-        "engineserv : Validating arguments against arg spec 'main' - Mount EngineServ's data disk and check its clock",
+        "engineserv : Validating arguments against arg spec 'main' - Mount EngineServ's data disk, check its clock and run PostgreSQL",
         "engineserv : Require a filesystem UUID",
     ]
     fatal = next(

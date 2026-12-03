@@ -1,0 +1,68 @@
+---
+- name: Predict PostgreSQL's data folder on a fresh account
+  ansible.builtin.debug:
+    msg: "Would make {{ engineserv_data_mount_point }}/postgres"
+  changed_when: true
+
+- name: Predict PostgreSQL's account folders on a fresh account
+  ansible.builtin.debug:
+    msg: "Would make /home/{{ engineserv_container_user }}/{{ item }}"
+  changed_when: true
+  loop:
+    - .config
+    - .config/containers
+    - .config/containers/systemd
+    - .config/engineserv
+
+- name: Predict PostgreSQL's access file on a fresh account
+  ansible.builtin.debug:
+    msg: "Would write /home/{{ engineserv_container_user }}/.config/engineserv/pg_hba.conf"
+  changed_when: true
+
+- name: Predict PostgreSQL's superuser secret on a fresh account
+  ansible.builtin.debug:
+    msg: "Would create {{ engineserv_container_user }}'s Podman secret engineserv-postgres-superuser"
+  changed_when: true
+
+- name: Predict PostgreSQL's Quadlet files on a fresh account
+  ansible.builtin.debug:
+    msg: "Would write /home/{{ engineserv_container_user }}/.config/containers/systemd/{{ item }}"
+  changed_when: true
+  loop:
+    - engineserv.pod
+    - engineserv-postgres.container
+
+- name: Predict PostgreSQL's image on a fresh account
+  ansible.builtin.debug:
+    msg: "Would download {{ engineserv_postgres_image }} into {{ engineserv_container_user }}'s storage"
+  changed_when: true
+
+- name: Predict PostgreSQL's pod on a fresh account
+  ansible.builtin.debug:
+    msg: Would start engineserv-pod.service
+  changed_when: true
+
+- name: Predict PostgreSQL's logins on a fresh account
+  ansible.builtin.debug:
+    msg: "Would create login {{ item }}"
+  changed_when: true
+  loop:
+    - engine_migrate
+    - engine_runtime
+    - engine_inbox
+    - engine_backup
+
+- name: Predict PostgreSQL's database on a fresh account
+  ansible.builtin.debug:
+    msg: Would create the database engine owned by engine_migrate
+  changed_when: true
+
+- name: Predict PostgreSQL's database grants on a fresh account
+  ansible.builtin.debug:
+    msg: Would grant CONNECT on engine to the four logins only
+  changed_when: true
+
+- name: Predict PostgreSQL's vector extension on a fresh account
+  ansible.builtin.debug:
+    msg: Would create the vector extension in engine
+  changed_when: true

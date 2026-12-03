@@ -1,0 +1,438 @@
+---
+- name: Read EngineServ's workload account
+  ansible.builtin.getent:
+    database: passwd
+
+- name: Find EngineServ's workload account
+  ansible.builtin.set_fact:
+    engineserv_postgres_entry: "{{ ansible_facts.getent_passwd[engineserv_container_user] | default(none) }}"
+
+- name: Read EngineServ's data mount
+  ansible.builtin.command:
+    argv: [findmnt, --mountpoint, "{{ engineserv_data_mount_point }}"]
+  register: engineserv_postgres_mount
+  check_mode: false
+  changed_when: false
+  failed_when: false
+
+- name: Require EngineServ's data mount before PostgreSQL
+  ansible.builtin.fail:
+    msg: "engineserv: {{ engineserv_data_mount_point }} is not a mount; PostgreSQL's data stays on the data disk"
+  when: engineserv_postgres_mount.rc != 0
+
+- name: Read PostgreSQL's data folder
+  ansible.builtin.stat:
+    path: "{{ engineserv_data_mount_point }}/postgres"
+  register: engineserv_postgres_data_stat
+
+- name: Read PostgreSQL's cluster marker
+  ansible.builtin.stat:
+    path: "{{ engineserv_data_mount_point }}/postgres/18/docker/PG_VERSION"
+  register: engineserv_postgres_version_stat
+
+- name: Read files in PostgreSQL's data folder
+  ansible.builtin.find:
+    paths: "{{ engineserv_data_mount_point }}/postgres"
+    hidden: true
+    file_type: any
+    recurse: false
+  register: engineserv_postgres_data_children
+  when: engineserv_postgres_data_stat.stat.isdir | default(false)
+
+- name: Refuse a nonempty folder without a PostgreSQL cluster
+  ansible.builtin.fail:
+    msg: "engineserv: {{ engineserv_data_mount_point }}/postgres holds files but no PostgreSQL cluster; PostgreSQL initialises only an empty folder"
+  when:
+    - not engineserv_postgres_version_stat.stat.exists
+    - engineserv_postgres_data_children.matched | default(0) | int > 0
+
+- name: Predict PostgreSQL on a fresh check-mode account
+  ansible.builtin.import_tasks: predict-postgres.yml
+  when: ansible_check_mode and engineserv_postgres_entry is none
+
+- name: Configure PostgreSQL for EngineServ's workload account
+  when: engineserv_postgres_entry is not none or not ansible_check_mode
+  block:
+    - name: Make PostgreSQL's data folder on EngineServ's data disk
+      ansible.builtin.file:
+        path: "{{ engineserv_data_mount_point }}/postgres"
+        state: directory
+        owner: "{{ engineserv_container_user }}"
+        group: "{{ engineserv_container_user }}"
+        mode: '0700'
+      become: true
+
+    - name: Make PostgreSQL's private account folders
+      ansible.builtin.file:
+        path: "/home/{{ engineserv_container_user }}/{{ item }}"
+        state: directory
+        owner: "{{ engineserv_container_user }}"
+        group: "{{ engineserv_container_user }}"
+        mode: '0700'
+      become: true
+      loop:
+        - .config
+        - .config/containers
+        - .config/containers/systemd
+        - .config/engineserv
+
+    - name: Read whether PostgreSQL's private configuration folder exists
+      ansible.builtin.stat:
+        path: "/home/{{ engineserv_container_user }}/.config/engineserv"
+      register: engineserv_postgres_config_directory
+      check_mode: false
+
+    - name: Write PostgreSQL's access rules
+      ansible.builtin.template:
+        src: pg_hba.conf.j2
+        dest: "/home/{{ engineserv_container_user }}/.config/engineserv/pg_hba.conf"
+        owner: "{{ engineserv_container_user }}"
+        group: "{{ engineserv_container_user }}"
+        mode: '0600'
+      become: true
+      register: engineserv_postgres_hba_write
+      when: not ansible_check_mode or engineserv_postgres_config_directory.stat.isdir | default(false)
+
+    - name: Predict PostgreSQL's access file when its folder is missing
+      ansible.builtin.debug:
+        msg: "Would write /home/{{ engineserv_container_user }}/.config/engineserv/pg_hba.conf"
+      changed_when: true
+      when: ansible_check_mode and not (engineserv_postgres_config_directory.stat.isdir | default(false))
+
+    - name: Read whether PostgreSQL's superuser secret exists
+      ansible.builtin.command: podman secret exists engineserv-postgres-superuser
+      become: true
+      become_user: "{{ engineserv_container_user }}"
+      environment:
+        XDG_RUNTIME_DIR: "/run/user/{{ engineserv_postgres_entry[1] }}"
+      register: engineserv_postgres_secret_exists
+      check_mode: false
+      changed_when: false
+      failed_when: engineserv_postgres_secret_exists.rc not in [0, 1]
+
+    - name: Predict PostgreSQL's superuser secret
+      ansible.builtin.debug:
+        msg: "Would create {{ engineserv_container_user }}'s Podman secret engineserv-postgres-superuser"
+      changed_when: true
+      when: ansible_check_mode and engineserv_postgres_secret_exists.rc == 1
+
+    - name: Generate PostgreSQL's superuser secret on EngineServ
+      ansible.builtin.shell: |
+        set -o pipefail
+        /usr/bin/python3 -c 'import secrets;print(secrets.token_urlsafe(32),end="")' | podman secret create engineserv-postgres-superuser -
+      args:
+        executable: /bin/bash
+      become: true
+      become_user: "{{ engineserv_container_user }}"
+      environment:
+        XDG_RUNTIME_DIR: "/run/user/{{ engineserv_postgres_entry[1] }}"
+      no_log: true
+      changed_when: true
+      when: not ansible_check_mode and engineserv_postgres_secret_exists.rc == 1
+
+    - name: Read whether PostgreSQL's Quadlet folder exists
+      ansible.builtin.stat:
+        path: "/home/{{ engineserv_container_user }}/.config/containers/systemd"
+      register: engineserv_postgres_quadlet_directory
+      check_mode: false
+
+    - name: Write PostgreSQL's Quadlet files
+      ansible.builtin.template:
+        src: "{{ item }}.j2"
+        dest: "/home/{{ engineserv_container_user }}/.config/containers/systemd/{{ item }}"
+        owner: "{{ engineserv_container_user }}"
+        group: "{{ engineserv_container_user }}"
+        mode: '0644'
+      become: true
+      loop: [engineserv.pod, engineserv-postgres.container]
+      register: engineserv_postgres_quadlet_write
+      when: not ansible_check_mode or engineserv_postgres_quadlet_directory.stat.isdir | default(false)
+
+    - name: Predict PostgreSQL's Quadlet files when their folder is missing
+      ansible.builtin.debug:
+        msg: "Would write /home/{{ engineserv_container_user }}/.config/containers/systemd/{{ item }}"
+      changed_when: true
+      loop: [engineserv.pod, engineserv-postgres.container]
+      when: ansible_check_mode and not (engineserv_postgres_quadlet_directory.stat.isdir | default(false))
+
+    - name: Download PostgreSQL's pinned image into EngineServ's workload account
+      containers.podman.podman_image:
+        name: "{{ engineserv_postgres_image }}"
+      become: true
+      become_user: "{{ engineserv_container_user }}"
+      environment:
+        XDG_RUNTIME_DIR: "/run/user/{{ engineserv_postgres_entry[1] }}"
+
+    - name: Read whether PostgreSQL's pod is active
+      ansible.builtin.systemd_service:
+        name: engineserv-pod.service
+        scope: user
+      become: true
+      become_user: "{{ engineserv_container_user }}"
+      environment:
+        XDG_RUNTIME_DIR: "/run/user/{{ engineserv_postgres_entry[1] }}"
+      register: engineserv_postgres_pod_status
+      check_mode: false
+      changed_when: false
+
+    - name: Record whether PostgreSQL's pod was active
+      ansible.builtin.set_fact:
+        engineserv_pod_was_active: "{{ engineserv_postgres_pod_status.status.ActiveState == 'active' }}"
+
+    - name: Reload the workload account's Quadlet generator
+      ansible.builtin.systemd_service:
+        scope: user
+        daemon_reload: true
+      become: true
+      become_user: "{{ engineserv_container_user }}"
+      environment:
+        XDG_RUNTIME_DIR: "/run/user/{{ engineserv_postgres_entry[1] }}"
+      when: not ansible_check_mode and engineserv_postgres_quadlet_write.changed
+
+    - name: Predict PostgreSQL's pod start
+      ansible.builtin.debug:
+        msg: Would start engineserv-pod.service
+      changed_when: true
+      when: ansible_check_mode and not engineserv_pod_was_active
+
+    - name: Predict PostgreSQL's pod restart
+      ansible.builtin.debug:
+        msg: Would restart engineserv-pod.service
+      changed_when: true
+      when: ansible_check_mode and engineserv_pod_was_active and (engineserv_postgres_quadlet_write.changed or engineserv_postgres_hba_write.changed)
+
+    - name: Start or restart PostgreSQL's pod
+      ansible.builtin.systemd_service:
+        name: engineserv-pod.service
+        scope: user
+        state: "{{ 'restarted' if engineserv_pod_was_active else 'started' }}"
+      become: true
+      become_user: "{{ engineserv_container_user }}"
+      environment:
+        XDG_RUNTIME_DIR: "/run/user/{{ engineserv_postgres_entry[1] }}"
+      when: not ansible_check_mode and (not engineserv_pod_was_active or engineserv_postgres_quadlet_write.changed or engineserv_postgres_hba_write.changed)
+
+    - name: Wait for PostgreSQL to accept connections inside its pod
+      ansible.builtin.command:
+        argv: [podman, exec, engineserv-postgres, pg_isready, -h, 127.0.0.1, -p, '5432']
+      become: true
+      become_user: "{{ engineserv_container_user }}"
+      environment:
+        XDG_RUNTIME_DIR: "/run/user/{{ engineserv_postgres_entry[1] }}"
+      register: engineserv_postgres_ready
+      changed_when: false
+      failed_when: false
+      retries: 12
+      delay: 5
+      until: engineserv_postgres_ready.rc == 0
+      when: not ansible_check_mode
+
+    - name: Require PostgreSQL to accept connections
+      ansible.builtin.fail:
+        msg: "engineserv: PostgreSQL did not accept connections within 60 seconds"
+      when: not ansible_check_mode and engineserv_postgres_ready.rc != 0
+
+- name: Record whether PostgreSQL can answer inspection queries
+  ansible.builtin.set_fact:
+    engineserv_postgres_can_query: >-
+      {{ engineserv_postgres_entry is not none and
+         (not ansible_check_mode or engineserv_pod_was_active | default(false)) }}
+
+- name: Read the configured logins' stored verifiers
+  ansible.builtin.command:
+    argv: [podman, exec, -i, -u, postgres, engineserv-postgres, psql, -X, -A, -t, -v, ON_ERROR_STOP=1]
+    stdin: "SELECT rolpassword FROM pg_authid WHERE rolname = '{{ item }}';"
+  become: true
+  become_user: "{{ engineserv_container_user }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ engineserv_postgres_entry[1] }}"
+  loop: [engine_migrate, engine_runtime, engine_inbox, engine_backup]
+  loop_control:
+    label: "{{ item }}"
+  register: engineserv_postgres_role_reads
+  check_mode: false
+  changed_when: false
+  no_log: true
+  when: engineserv_postgres_can_query
+
+- name: Predict missing PostgreSQL logins
+  ansible.builtin.debug:
+    msg: "Would create login {{ item }}"
+  loop: [engine_migrate, engine_runtime, engine_inbox, engine_backup]
+  loop_control:
+    index_var: engineserv_login_index
+    label: "{{ item }}"
+  changed_when: true
+  when: >-
+    ansible_check_mode and engineserv_postgres_entry is not none and
+    (not engineserv_postgres_can_query or
+     engineserv_postgres_role_reads.results[engineserv_login_index].stdout | default('') == '')
+
+- name: Find PostgreSQL logins whose verifier would change
+  ansible.builtin.set_fact:
+    engineserv_changed_verifier_names: >-
+      {{ (engineserv_changed_verifier_names | default([])) +
+         ([item] if engineserv_postgres_role_reads.results[engineserv_login_index].stdout | default('') != '' and
+                    engineserv_postgres_role_reads.results[engineserv_login_index].stdout != engineserv_database_verifiers[item]
+           else []) }}
+  loop: [engine_migrate, engine_runtime, engine_inbox, engine_backup]
+  loop_control:
+    index_var: engineserv_login_index
+    label: "{{ item }}"
+  no_log: true
+  when: >-
+    ansible_check_mode and engineserv_postgres_entry is not none and engineserv_postgres_can_query and
+    engineserv_postgres_role_reads.results[engineserv_login_index].stdout | default('') != ''
+
+- name: Predict changed PostgreSQL login verifiers
+  ansible.builtin.debug:
+    msg: "Would set the password of login {{ item }}"
+  loop: "{{ engineserv_changed_verifier_names | default([]) }}"
+  loop_control:
+    label: "{{ item }}"
+  changed_when: true
+
+- name: Create missing PostgreSQL logins from their verifiers
+  ansible.builtin.command:
+    argv: [podman, exec, -i, -u, postgres, engineserv-postgres, psql, -X, -A, -t, -v, ON_ERROR_STOP=1]
+    stdin: "CREATE ROLE {{ item }} LOGIN PASSWORD '{{ engineserv_database_verifiers[item] }}';"
+  become: true
+  become_user: "{{ engineserv_container_user }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ engineserv_postgres_entry[1] }}"
+  loop: [engine_migrate, engine_runtime, engine_inbox, engine_backup]
+  loop_control:
+    index_var: engineserv_login_index
+    label: "{{ item }}"
+  changed_when: true
+  no_log: true
+  when: >-
+    not ansible_check_mode and
+    engineserv_postgres_role_reads.results[engineserv_login_index].stdout == ''
+
+- name: Update changed PostgreSQL login verifiers
+  ansible.builtin.command:
+    argv: [podman, exec, -i, -u, postgres, engineserv-postgres, psql, -X, -A, -t, -v, ON_ERROR_STOP=1]
+    stdin: "ALTER ROLE {{ item }} PASSWORD '{{ engineserv_database_verifiers[item] }}';"
+  become: true
+  become_user: "{{ engineserv_container_user }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ engineserv_postgres_entry[1] }}"
+  loop: [engine_migrate, engine_runtime, engine_inbox, engine_backup]
+  loop_control:
+    index_var: engineserv_login_index
+    label: "{{ item }}"
+  changed_when: true
+  no_log: true
+  when: >-
+    not ansible_check_mode and
+    engineserv_postgres_role_reads.results[engineserv_login_index].stdout != '' and
+    engineserv_postgres_role_reads.results[engineserv_login_index].stdout != engineserv_database_verifiers[item]
+
+- name: Read EngineServ's database ownership
+  ansible.builtin.command:
+    argv: [podman, exec, -i, -u, postgres, engineserv-postgres, psql, -X, -A, -t, -v, ON_ERROR_STOP=1]
+    stdin: "SELECT pg_get_userbyid(datdba) FROM pg_database WHERE datname = 'engine';"
+  become: true
+  become_user: "{{ engineserv_container_user }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ engineserv_postgres_entry[1] }}"
+  register: engineserv_postgres_db_before
+  check_mode: false
+  changed_when: false
+  when: engineserv_postgres_can_query
+
+- name: Predict EngineServ's database
+  ansible.builtin.debug:
+    msg: Would create the database engine owned by engine_migrate
+  changed_when: true
+  when: >-
+    ansible_check_mode and engineserv_postgres_entry is not none and
+    (not engineserv_postgres_can_query or
+    engineserv_postgres_db_before.stdout | default('') == '')
+
+- name: Create EngineServ's database
+  ansible.builtin.command:
+    argv: [podman, exec, -i, -u, postgres, engineserv-postgres, psql, -X, -A, -t, -v, ON_ERROR_STOP=1]
+    stdin: CREATE DATABASE engine OWNER engine_migrate;
+  become: true
+  become_user: "{{ engineserv_container_user }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ engineserv_postgres_entry[1] }}"
+  changed_when: true
+  when: not ansible_check_mode and engineserv_postgres_db_before.stdout == ''
+
+- name: Read EngineServ's database CONNECT grants
+  ansible.builtin.command:
+    argv: [podman, exec, -i, -u, postgres, engineserv-postgres, psql, -X, -A, -t, -v, ON_ERROR_STOP=1]
+    stdin: >-
+      SELECT NOT EXISTS (
+        SELECT 1 FROM pg_database d,
+        LATERAL aclexplode(COALESCE(d.datacl, acldefault('d', d.datdba))) a
+        WHERE d.datname = 'engine' AND a.grantee = 0 AND a.privilege_type = 'CONNECT'
+      ) AND has_database_privilege('engine_migrate', 'engine', 'CONNECT')
+      AND has_database_privilege('engine_runtime', 'engine', 'CONNECT')
+      AND has_database_privilege('engine_inbox', 'engine', 'CONNECT')
+      AND has_database_privilege('engine_backup', 'engine', 'CONNECT');
+  become: true
+  become_user: "{{ engineserv_container_user }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ engineserv_postgres_entry[1] }}"
+  register: engineserv_postgres_grants_before
+  check_mode: false
+  changed_when: false
+  when: >-
+    engineserv_postgres_can_query and
+    (not ansible_check_mode or
+     (engineserv_postgres_db_before.stdout | default('') != '' and
+      (engineserv_postgres_role_reads.results | selectattr('stdout', 'defined') | list | length) == 4 and
+      (engineserv_postgres_role_reads.results | selectattr('stdout', 'equalto', '') | list | length) == 0))
+
+- name: Predict EngineServ's database CONNECT grants
+  ansible.builtin.debug:
+    msg: Would grant CONNECT on engine to the four logins only
+  changed_when: true
+  when: ansible_check_mode and engineserv_postgres_entry is not none and engineserv_postgres_grants_before.stdout | default('') != 't'
+
+- name: Set EngineServ's database CONNECT grants
+  ansible.builtin.command:
+    argv: [podman, exec, -i, -u, postgres, engineserv-postgres, psql, -X, -A, -t, -v, ON_ERROR_STOP=1]
+    stdin: >-
+      REVOKE CONNECT ON DATABASE engine FROM PUBLIC;
+      GRANT CONNECT ON DATABASE engine TO engine_migrate, engine_runtime, engine_inbox, engine_backup;
+  become: true
+  become_user: "{{ engineserv_container_user }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ engineserv_postgres_entry[1] }}"
+  changed_when: true
+  when: not ansible_check_mode and engineserv_postgres_grants_before.stdout != 't'
+
+- name: Read EngineServ's vector extension version
+  ansible.builtin.command:
+    argv: [podman, exec, -i, -u, postgres, engineserv-postgres, psql, -X, -A, -t, -v, ON_ERROR_STOP=1, -d, engine]
+    stdin: "SELECT extversion FROM pg_extension WHERE extname = 'vector';"
+  become: true
+  become_user: "{{ engineserv_container_user }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ engineserv_postgres_entry[1] }}"
+  register: engineserv_postgres_vector_before
+  check_mode: false
+  changed_when: false
+  when: engineserv_postgres_can_query and (not ansible_check_mode or engineserv_postgres_db_before.stdout | default('') != '')
+
+- name: Predict EngineServ's vector extension
+  ansible.builtin.debug:
+    msg: Would create the vector extension in engine
+  changed_when: true
+  when: ansible_check_mode and engineserv_postgres_entry is not none and engineserv_postgres_vector_before.stdout | default('') == ''
+
+- name: Create EngineServ's vector extension
+  ansible.builtin.command:
+    argv: [podman, exec, -i, -u, postgres, engineserv-postgres, psql, -X, -A, -t, -v, ON_ERROR_STOP=1, -d, engine]
+    stdin: CREATE EXTENSION vector;
+  become: true
+  become_user: "{{ engineserv_container_user }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ engineserv_postgres_entry[1] }}"
+  changed_when: true
+  when: not ansible_check_mode and engineserv_postgres_vector_before.stdout == ''

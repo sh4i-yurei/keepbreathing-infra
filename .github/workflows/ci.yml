@@ -23,6 +23,7 @@ jobs:
       baseline_container_account: ${{ steps.select.outputs.baseline_container_account }}
       break_glass_sheet: ${{ steps.select.outputs.break_glass_sheet }}
       engineserv_host: ${{ steps.select.outputs.engineserv_host }}
+      engineserv_postgres: ${{ steps.select.outputs.engineserv_postgres }}
       hub_backup_disk: ${{ steps.select.outputs.hub_backup_disk }}
       hub_pull: ${{ steps.select.outputs.hub_pull }}
       openbao: ${{ steps.select.outputs.openbao }}
@@ -1308,6 +1309,71 @@ jobs:
           if sudo losetup --list | grep -F engineserv-host.; then echo 'ASSERTION FAILED: a loop device of the driver survived'; exit 1; fi
           if findmnt -rn -o TARGET | grep -F engineserv-host.; then echo 'ASSERTION FAILED: a mount of the driver survived'; exit 1; fi
           test "$fstab_before" = "$(sudo sha256sum /etc/fstab | cut -d' ' -f1)"
+
+  engineserv-postgres:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.full == 'true' || needs.changes.outputs.engineserv_postgres == 'true') }}
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ansible
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - run: pip install -r ../requirements.txt
+      - uses: actions/cache@v6
+        with:
+          path: ~/.ansible/collections
+          key: ${{ runner.os }}-ansible-collections-${{ hashFiles('ansible/collections/requirements.yml') }}
+      - run: ansible-galaxy collection install -r collections/requirements.yml
+      - run: sudo apt-get update && sudo apt-get install -y podman passt libpam-systemd dbus-user-session python3-apt
+      - name: Check pasta's --host-lo-to-ns-lo
+        shell: bash
+        run: |
+          help="$(pasta --help 2>&1 || true)"
+          if ! grep -qF -- --host-lo-to-ns-lo <<<"$help"; then
+            echo "ASSERTION FAILED: this runner's pasta lacks --host-lo-to-ns-lo"; exit 1
+          fi
+      - name: Refuse an existing engineserv-postgres test account
+        shell: bash
+        run: |
+          sudo useradd -m pgtest
+          if sudo env "PATH=$PATH" "ANSIBLE_COLLECTIONS_PATH=$HOME/.ansible/collections" bash tests/engineserv_postgres/run.sh > /tmp/engineserv-postgres-existing-account.log 2>&1; then
+            echo 'ASSERTION FAILED: driver accepted pgtest'; exit 1
+          fi
+          grep -Fx 'ASSERTION FAILED: pgtest already exists' /tmp/engineserv-postgres-existing-account.log
+          id pgtest
+          test -d /home/pgtest
+          sudo userdel -r pgtest
+      - name: EngineServ PostgreSQL integration cases
+        shell: bash
+        run: |
+          if sudo env "PATH=$PATH" "ANSIBLE_COLLECTIONS_PATH=$HOME/.ansible/collections" bash tests/engineserv_postgres/run.sh > /tmp/engineserv-postgres.log 2>&1; then
+            cat /tmp/engineserv-postgres.log
+          else
+            tail -n 80 /tmp/engineserv-postgres.log
+            exit 1
+          fi
+          if [[ $(tail -n 1 /tmp/engineserv-postgres.log) != 'engineserv-postgres driver: all cases passed' ]]; then
+            echo 'ASSERTION FAILED: engineserv-postgres driver success message was not its last line'; exit 1
+          fi
+          if [[ $(grep -c '^PASS ' /tmp/engineserv-postgres.log) != 15 ]]; then
+            echo 'ASSERTION FAILED: engineserv-postgres driver did not pass 15 cases'; exit 1
+          fi
+      - name: Full driver cleans up
+        shell: bash
+        run: |
+          for account in pgtest pgcheck; do
+            if id "$account" >/dev/null 2>&1; then echo "ASSERTION FAILED: full driver left $account"; exit 1; fi
+            if [[ -e /home/$account ]]; then echo "ASSERTION FAILED: full driver left /home/$account"; exit 1; fi
+          done
+          if [[ -e /srv/pgtest-data ]]; then echo 'ASSERTION FAILED: full driver left /srv/pgtest-data'; exit 1; fi
+          if [[ -e /var/lib/systemd/linger/pgtest ]]; then echo 'ASSERTION FAILED: full driver left /var/lib/systemd/linger/pgtest'; exit 1; fi
+          if sudo pgrep -af '[e]ngineserv-postgres'; then echo 'ASSERTION FAILED: full driver left engineserv-postgres process'; exit 1; fi
 
   python:
     uses: sh4i-yurei/ci-workflows/.github/workflows/python.yml@abf03158b1efda671529abb6b5b5c6f430d18fc4

@@ -1,0 +1,14 @@
+---
+- name: Verify EngineServ's PostgreSQL listeners
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  environment:
+    PATH: "{{ lookup('ansible.builtin.env', 'FAKE_TAILSCALE_BIN') }}:{{ lookup('ansible.builtin.env', 'PATH') }}"
+    FAKE_TAILSCALE_STATUS: "{{ lookup('ansible.builtin.env', 'FAKE_TAILSCALE_STATUS') }}"
+    FAKE_TAILSCALE_CALLS: "{{ lookup('ansible.builtin.env', 'FAKE_TAILSCALE_CALLS') }}"
+  tasks:
+    - name: Check every listener on PostgreSQL's port
+      ansible.builtin.import_role:
+        name: engineserv
+        tasks_from: listeners-verify

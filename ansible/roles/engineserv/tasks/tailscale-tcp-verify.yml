@@ -1,0 +1,17 @@
+---
+- name: Verify EngineServ's PostgreSQL TCP forward
+  when: not ansible_check_mode
+  block:
+    - name: Read EngineServ's Tailscale serve status after forwarding
+      ansible.builtin.command: tailscale serve status --json
+      register: engineserv_serve_after
+      changed_when: false
+
+    - name: Require the PostgreSQL TCP forward
+      ansible.builtin.assert:
+        that:
+          - >-
+            (((engineserv_serve_after.stdout | from_json).get('TCP', {})).get('5432', {})).get('TCPForward', '')
+            == '127.0.0.1:5432'
+        fail_msg: "engineserv: tailscale serve does not forward TCP 5432 to 127.0.0.1:5432"
+        quiet: true

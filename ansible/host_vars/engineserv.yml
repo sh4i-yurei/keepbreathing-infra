@@ -36,3 +36,6 @@ engineserv_database_verifiers:
   engine_runtime: "{{ lookup('vault_secret', 'engine database verifiers (engineserv)', field='engine_runtime') }}"
   engine_inbox: "{{ lookup('vault_secret', 'engine database verifiers (engineserv)', field='engine_inbox') }}"
   engine_backup: "{{ lookup('vault_secret', 'engine database verifiers (engineserv)', field='engine_backup') }}"
+
+# The engine's AppRoles, whose role and secret IDs this host keeps as host-key systemd credentials.
+engineserv_openbao_approles: [engine, engine-migrate]

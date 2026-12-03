@@ -75,10 +75,12 @@ play() {
   shift 2
   account=${1:-pgtest}
   if (( $# > 0 )); then shift; fi
-  ansible-playbook -i localhost, "tests/engineserv_postgres/$file.yml" \
+  play_logs+=("$log")
+  ansible-playbook -v -i localhost, "tests/engineserv_postgres/$file.yml" \
     -e "@$vars_file" -e "engineserv_container_user=$account" \
     -e engineserv_data_mount_point=/srv/pgtest-data "$@" >"$log" 2>&1
 }
+play_logs=()
 as_user() {
   (
     cd /home/pgtest
@@ -99,6 +101,10 @@ psql_tcp() {
 expect_failure() {
   local log=$1 expected=$2
   if [[ ! -f $log ]] || ! grep -Fq -- "$expected" "$log"; then fail "missing failure: $expected"; fi
+}
+expect_full_failure() {
+  local log=$1 expected=$2
+  if [[ ! -f $log ]] || ! grep -Fxq -- "$expected" "$log"; then fail "missing failure: $expected"; fi
 }
 expect_recap() {
   grep -Eq "localhost[[:space:]]+:.*$2" "$1" || fail "$3"
@@ -149,13 +155,19 @@ if play role "$work/stray.log" pgtest; then fail 'stray folder was accepted'; fi
 expect_failure "$work/stray.log" 'holds files but no PostgreSQL cluster; PostgreSQL initialises only an empty folder'
 [[ -f /srv/pgtest-data/postgres/stray ]] || fail 'stray file was changed'
 [[ ! -e /home/pgtest/.config/containers/systemd/engineserv-postgres.container ]] || fail 'Quadlet was made before stray refusal'
+[[ ! -e /home/pgtest/.config/containers/systemd/engineserv.pod ]] || fail 'Quadlet was made before stray refusal'
+if as_user podman container exists engineserv-postgres; then
+  fail 'container was made before stray refusal'
+else
+  [[ $? == 1 ]] || fail 'container existence check failed'
+fi
 rm /srv/pgtest-data/postgres/stray
 printf 'PASS 13 stray data folder refused\n'
 
 play role "$work/initial.log" pgtest || fail 'first PostgreSQL role run failed'
 [[ $(cat /srv/pgtest-data/postgres/18/docker/PG_VERSION) == 18 ]] || fail 'PostgreSQL version marker differs'
 [[ $(stat -c %a /srv/pgtest-data/postgres) == 700 ]] || fail 'data folder mode differs'
-[[ $(stat -c %U /srv/pgtest-data/postgres/18/docker/PG_VERSION) == pgtest ]] || fail 'cluster owner differs'
+[[ -z $(find /srv/pgtest-data/postgres ! -user pgtest -print -quit) ]] || fail 'cluster owner differs'
 [[ $(stat -c '%U:%G:%a' /home/pgtest/.config/engineserv/pg_hba.conf) == pgtest:pgtest:600 ]] || fail 'pg_hba.conf ownership or mode differs'
 [[ $(stat -c %a /home/pgtest/.config/engineserv) == 700 ]] || fail 'private config folder mode differs'
 [[ $(as_user systemctl --user is-active engineserv-pod.service) == active ]] || fail 'pod is not active'
@@ -166,11 +178,6 @@ printf 'PASS 14 first PostgreSQL run\n'
 for account in engine_migrate engine_runtime engine_inbox engine_backup; do
   [[ $(psql_tcp "$account") == 1 ]] || fail "$account cannot log in"
 done
-python3 - "$vars_file" "$work/initial.log" <<'PY' || fail 'stored verifiers differ'
-import json, pathlib, sys
-values = json.loads(pathlib.Path(sys.argv[1]).read_text())['engineserv_database_verifiers']
-assert len(values) == 4
-PY
 printf "SELECT rolname || '|' || rolpassword FROM pg_authid WHERE rolname LIKE 'engine_%%' ORDER BY rolname;\n" | psql_local >"$work/stored-roles.txt"
 python3 - "$vars_file" "$work/stored-roles.txt" <<'PY' || fail 'stored verifiers differ'
 import json, pathlib, sys
@@ -182,14 +189,14 @@ printf '127.0.0.1:5432:engine:engine_runtime:wrong-password\n' >"$pass_dir/wrong
 chown pgtest:pgtest "$pass_dir/wrong.pgpass"
 chmod 0600 "$pass_dir/wrong.pgpass"
 if psql_tcp engine_runtime wrong.pgpass >"$work/wrong-refused.log" 2>&1; then fail 'wrong password was accepted'; fi
-expect_failure "$work/wrong-refused.log" 'FATAL:  password authentication failed for user "engine_runtime"'
+expect_full_failure "$work/wrong-refused.log" 'psql: error: connection to server at "127.0.0.1", port 5432 failed: FATAL:  password authentication failed for user "engine_runtime"'
 for account in nobody postgres; do
   if psql_tcp "$account" >"$work/$account-refused.log" 2>&1; then fail "$account logged in over TCP"; fi
-  expect_failure "$work/$account-refused.log" "no pg_hba.conf entry for host \"127.0.0.1\", user \"$account\", database \"engine\", no encryption"
+  expect_full_failure "$work/$account-refused.log" "psql: error: connection to server at \"127.0.0.1\", port 5432 failed: FATAL:  no pg_hba.conf entry for host \"127.0.0.1\", user \"$account\", database \"engine\", no encryption"
 done
 printf "CREATE ROLE intruder LOGIN PASSWORD 'throwaway-intruder';\n" | psql_local >"$work/intruder-create.log"
 if psql_tcp intruder >"$work/intruder-refused.log" 2>&1; then fail 'intruder logged in over TCP'; fi
-expect_failure "$work/intruder-refused.log" 'no pg_hba.conf entry for host "127.0.0.1", user "intruder", database "engine", no encryption'
+expect_full_failure "$work/intruder-refused.log" 'psql: error: connection to server at "127.0.0.1", port 5432 failed: FATAL:  no pg_hba.conf entry for host "127.0.0.1", user "intruder", database "engine", no encryption'
 printf 'PASS 15 four logins and TCP refusals\n'
 
 [[ $(as_user podman run --rm --pod engineserv "$image" pg_isready -h 127.0.0.1 -p 5432) == '127.0.0.1:5432 - accepting connections' ]] || fail 'pod readiness differs'
@@ -209,6 +216,7 @@ as_user journalctl --user -u engineserv-postgres.service --no-pager -n 30 >"$wor
 grep -Fq 'database system is shut down' "$work/shutdown.log" || fail 'PostgreSQL did not shut down cleanly'
 as_user podman create --name engineserv-postgres "$image" >"$work/stale-id"
 play role "$work/stale.log" pgtest || fail 'stale container replacement failed'
+expect_recap "$work/stale.log" 'changed=[1-9][0-9]*.*failed=0' 'stale container replacement reported no change'
 [[ $(printf 'SELECT id FROM driver_row;\n' | psql_local -d engine) == 7 ]] || fail 'row did not survive restart'
 [[ $(stat -c %Y /srv/pgtest-data/postgres/18/docker/PG_VERSION) == "$marker_before" ]] || fail 'cluster was reinitialised'
 container_pod_id=$(as_user podman container inspect -f '{{.Pod}}' engineserv-postgres) || fail 'replacement container left the pod'
@@ -246,6 +254,7 @@ pgpass.write_text(''.join(line if ':engine_inbox:' not in line else '127.0.0.1:5
 PY
 chmod 0600 "$vars_file" "$pass_dir/.pgpass"
 play role "$work/rotate.log" pgtest || fail 'verifier rotation failed'
+expect_recap "$work/rotate.log" 'changed=[1-9][0-9]*.*failed=0' 'verifier rotation reported no change'
 [[ $(psql_tcp engine_inbox) == 1 ]] || fail 'rotated login refused new password'
 if psql_tcp engine_inbox old.pgpass >"$work/old-refused.log" 2>&1; then fail 'rotated login accepted its old password'; fi
 expect_failure "$work/old-refused.log" 'FATAL:  password authentication failed for user "engine_inbox"'
@@ -257,14 +266,13 @@ printf 'PASS 20 one login rotated\n'
 
 as_user podman logs engineserv-postgres >"$work/container.log" 2>&1
 as_user journalctl --user -u engineserv-postgres.service --no-pager >"$work/journal.log" 2>&1
-python3 - "$vars_file" "$work" <<'PY' || fail 'database verifier or test password leaked'
+python3 - "$vars_file" "$work/pre-rotation-vars.json" "${play_logs[@]}" "$work/container.log" "$work/journal.log" <<'PY' || fail 'database verifier or test password leaked'
 import json, pathlib, sys
 values = list(json.loads(pathlib.Path(sys.argv[1]).read_text())['engineserv_database_verifiers'].values())
-values += list(json.loads((pathlib.Path(sys.argv[2]) / 'pre-rotation-vars.json').read_text())['engineserv_database_verifiers'].values())
+values += list(json.loads(pathlib.Path(sys.argv[2]).read_text())['engineserv_database_verifiers'].values())
 values.append('engineserv-golden-vector-2026')
-work = pathlib.Path(sys.argv[2])
-for name in ('initial.log', 'third.log', 'rotate.log', 'container.log', 'journal.log'):
-    text = (work / name).read_text()
+for name in sys.argv[3:]:
+    text = pathlib.Path(name).read_text()
     assert not any(value in text for value in values), name
 PY
 printf 'PASS 21 no verifier or test password in logs\n'

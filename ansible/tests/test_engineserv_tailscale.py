@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 
 import pytest
@@ -68,6 +69,27 @@ def test_tcp_forward(
     result = subprocess.run(args, cwd=ANSIBLE, env=env, capture_output=True, text=True)
     output = result.stdout + result.stderr
     assert result.returncode == expected_rc, output
+    recap = re.search(
+        r"localhost\s+:.*changed=(\d+).*failed=(\d+).*skipped=(\d+)", output
+    )
+    assert recap is not None, output
+    changed, failed, skipped = map(int, recap.groups())
+    if static:
+        assert failed == 1, output
+        assert status_file.read_text() == original
+    else:
+        assert failed == 0, output
+        if check:
+            assert skipped > 0, output
+            assert re.search(
+                r"TASK \[engineserv : Require the PostgreSQL TCP forward\][^\n]*\n"
+                r"skipping: \[localhost\]",
+                output,
+            ), output
+        elif status:
+            assert changed == 0, output
+        else:
+            assert changed > 0, output
     if check:
         assert "Would forward tailnet TCP 5432 to 127.0.0.1:5432" in output
     if static:

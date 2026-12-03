@@ -42,6 +42,12 @@ class OpenBaoBoundCidrsTests(unittest.TestCase):
             ["10.0.0.1/8", "2001:DB8::7/128", "198.51.100.7", "not-an-address", "7"],
         )
 
+    def test_problems_continue_after_non_string(self) -> None:
+        self.assertEqual(
+            openbao_bound_cidr_problems([7, "10.0.0.1/8", "192.0.2.10/32"]),
+            ["7", "10.0.0.1/8"],
+        )
+
     def test_problems_require_a_list(self) -> None:
         with self.assertRaises(AnsibleFilterError) as raised:
             openbao_bound_cidr_problems("192.0.2.10/32")

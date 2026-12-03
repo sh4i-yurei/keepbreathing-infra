@@ -112,6 +112,45 @@
     fail_msg: openbao_jwt_audience must be set when openbao_jwt_roles isn't empty
     quiet: true
 
+- name: OpenBao config | Allow bound_cidrs only on an entry without files
+  vars:
+    openbao_config_entry_cidrs: "{{ item.bound_cidrs | default(openbao_approle_bound_cidrs) }}"
+  ansible.builtin.assert:
+    that: item.bound_cidrs is not defined or not (item.files | default(true))
+    fail_msg: "openbao_approles entry {{ item.name }} may set bound_cidrs only with files: false, because its files sign in from openbao_self_address"
+    quiet: true
+  loop: "{{ openbao_approles }}"
+  loop_control:
+    label: "{{ item.name }}"
+
+- name: OpenBao config | Require at least one bound address
+  vars:
+    openbao_config_entry_cidrs: "{{ item.bound_cidrs | default(openbao_approle_bound_cidrs) }}"
+  ansible.builtin.assert:
+    that: openbao_config_entry_cidrs | length > 0
+    fail_msg: >-
+      openbao_approles entry {{ item.name }} must be bound to at least one address,
+      because an AppRole with no bound address accepts a sign-in from anywhere
+    quiet: true
+  loop: "{{ openbao_approles }}"
+  loop_control:
+    label: "{{ item.name }}"
+
+- name: OpenBao config | Require canonical bound addresses
+  vars:
+    openbao_config_entry_cidrs: "{{ item.bound_cidrs | default(openbao_approle_bound_cidrs) }}"
+    openbao_config_entry_problems: "{{ openbao_config_entry_cidrs | openbao_bound_cidr_problems }}"
+  ansible.builtin.assert:
+    that: openbao_config_entry_problems | length == 0
+    fail_msg: >-
+      openbao_approles entry {{ item.name }} lists {{ openbao_config_entry_problems | join(', ') }}
+      as bound addresses, and each must be a network in canonical form such as
+      192.0.2.10/32 or 2001:db8::10/128
+    quiet: true
+  loop: "{{ openbao_approles }}"
+  loop_control:
+    label: "{{ item.name }}"
+
 - name: OpenBao config | Read consumer accounts
   ansible.builtin.getent:
     database: passwd

@@ -1,0 +1,37 @@
+---
+- name: OpenBao config | Build the wanted consumer policy
+  ansible.builtin.include_tasks: consumer-policy.yml
+
+- name: OpenBao config | Read the consumer policy
+  ansible.builtin.uri:
+    url: "http://127.0.0.1:{{ openbao_port }}/v1/sys/policies/acl/{{ openbao_consumer.name }}"
+    method: GET
+    headers:
+      X-Forwarded-For: "{{ openbao_self_address }}"
+      X-Vault-Token: "{{ openbao_config_login.json.auth.client_token }}"
+    status_code: [200, 404]
+    return_content: true
+  register: openbao_config_policy
+  changed_when: false
+  check_mode: false
+  no_log: true
+
+- name: OpenBao config | Report a consumer policy change
+  ansible.builtin.debug:
+    msg: "openbao_config would write the policy {{ openbao_consumer.name }}"
+  changed_when: true
+  when: ansible_check_mode and (openbao_config_policy.status == 404 or openbao_config_policy.json.data.policy != openbao_config_wanted_policy)
+
+- name: OpenBao config | Write the consumer policy
+  ansible.builtin.uri:
+    url: "http://127.0.0.1:{{ openbao_port }}/v1/sys/policies/acl/{{ openbao_consumer.name }}"
+    method: POST
+    headers:
+      X-Forwarded-For: "{{ openbao_self_address }}"
+      X-Vault-Token: "{{ openbao_config_login.json.auth.client_token }}"
+    body_format: json
+    body:
+      policy: "{{ openbao_config_wanted_policy }}"
+    status_code: [204]
+  when: not ansible_check_mode and (openbao_config_policy.status == 404 or openbao_config_policy.json.data.policy != openbao_config_wanted_policy)
+  no_log: true

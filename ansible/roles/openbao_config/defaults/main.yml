@@ -2,6 +2,7 @@
 openbao_transit_keys: [] # noqa: var-naming[no-role-prefix] - handoff interface
 openbao_make_transit_keys: false # noqa: var-naming[no-role-prefix] - handoff interface
 openbao_jwt_roles: [] # noqa: var-naming[no-role-prefix] - handoff interface
+openbao_policies: [] # noqa: var-naming[no-role-prefix] - handoff interface
 openbao_jwt_issuer: https://token.actions.githubusercontent.com # noqa: var-naming[no-role-prefix] - handoff interface
 openbao_jwt_audience: "" # noqa: var-naming[no-role-prefix] - handoff interface
 openbao_config_credential_reissue: false

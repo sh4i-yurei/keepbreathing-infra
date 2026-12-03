@@ -206,6 +206,15 @@
           vars:
             openbao_config_jwt_role: "{{ item.item }}"
 
+    - name: OpenBao config verify | Check each named policy
+      ansible.builtin.include_tasks: verify-policy.yml
+      loop: "{{ openbao_policies }}"
+      loop_control:
+        loop_var: openbao_consumer
+        label: "{{ openbao_consumer.name }}"
+      vars:
+        openbao_config_policy_source: openbao_policies
+
     - name: OpenBao config verify | Check each consumer
       ansible.builtin.include_tasks: verify-consumer.yml
       loop: "{{ openbao_approles }}"

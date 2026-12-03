@@ -28,7 +28,7 @@
     fail_msg: openbao_transit_keys names must match ^[a-z][a-z0-9-]*$ and be unique
     quiet: true
 
-# Each JWT role names its own policy, as each consumer does (OpenBao on the hub decision 68).
+# Each JWT role names its own policy, as each consumer without policies does (decision 68).
 - name: OpenBao config | Require safe JWT role names
   ansible.builtin.assert:
     that: openbao_jwt_roles | map(attribute='name') | map('string') | select('match', '^[a-z][a-z0-9-]*$') | list | length == openbao_jwt_roles | length
@@ -41,12 +41,24 @@
     fail_msg: openbao_jwt_roles must not name ansible, keepbreath0, default or root
     quiet: true
 
-- name: OpenBao config | Require names unique across consumers and JWT roles
+- name: OpenBao config | Require safe named policy names
+  ansible.builtin.assert:
+    that: openbao_policies | map(attribute='name') | select('match', '^[a-z][a-z0-9-]*$') | list | length == openbao_policies | length
+    fail_msg: openbao_policies names must match ^[a-z][a-z0-9-]*$
+    quiet: true
+
+- name: OpenBao config | Refuse reserved named policy names
+  ansible.builtin.assert:
+    that: openbao_policies | map(attribute='name') | select('in', ['ansible', 'keepbreath0', 'default', 'root']) | list | length == 0
+    fail_msg: openbao_policies must not name ansible, keepbreath0, default or root
+    quiet: true
+
+- name: OpenBao config | Require names unique across consumers, JWT roles and named policies
   ansible.builtin.assert:
     that: >-
-      (openbao_approles + openbao_jwt_roles) | map(attribute='name') | unique | list | length
-      == (openbao_approles | length) + (openbao_jwt_roles | length)
-    fail_msg: openbao_approles and openbao_jwt_roles names must be unique across both, because each names a policy
+      (openbao_approles + openbao_jwt_roles + openbao_policies) | map(attribute='name') | unique | list | length
+      == (openbao_approles | length) + (openbao_jwt_roles | length) + (openbao_policies | length)
+    fail_msg: openbao_approles, openbao_jwt_roles and openbao_policies names must be unique across all three, because each names a policy
     quiet: true
 
 # A string binding refuses a claim sent as a number. A list may bind only the two claims named
@@ -102,7 +114,7 @@
       | list | length == 0
     fail_msg: "entry {{ item.name }} may list only extra paths whose every segment is + or matches ^[a-z0-9][a-z0-9._-]*$"
     quiet: true
-  loop: "{{ openbao_approles + openbao_jwt_roles }}"
+  loop: "{{ openbao_approles + openbao_jwt_roles + openbao_policies }}"
   loop_control:
     label: "{{ item.name }}"
 
@@ -146,6 +158,42 @@
       openbao_approles entry {{ item.name }} lists {{ openbao_config_entry_problems | join(', ') }}
       as bound addresses, and each must be a network in canonical form such as
       192.0.2.10/32 or 2001:db8::10/128
+    quiet: true
+  loop: "{{ openbao_approles }}"
+  loop_control:
+    label: "{{ item.name }}"
+
+- name: OpenBao config | Require at least one policy in policies
+  ansible.builtin.assert:
+    that: item.policies is not defined or item.policies | length > 0
+    fail_msg: "openbao_approles entry {{ item.name }} must list at least one policy in policies"
+    quiet: true
+  loop: "{{ openbao_approles }}"
+  loop_control:
+    label: "{{ item.name }}"
+
+- name: OpenBao config | Require listed named policies
+  ansible.builtin.assert:
+    that: item.policies is not defined or item.policies | difference(openbao_policies | map(attribute='name') | list) | length == 0
+    fail_msg: "openbao_approles entry {{ item.name }} may list only policies that openbao_policies names"
+    quiet: true
+  loop: "{{ openbao_approles }}"
+  loop_control:
+    label: "{{ item.name }}"
+
+- name: OpenBao config | Refuse extra paths with named policies
+  ansible.builtin.assert:
+    that: item.policies is not defined or item.extra_paths | default([]) | length == 0
+    fail_msg: "openbao_approles entry {{ item.name }} may not set extra_paths with policies, because it has no policy of its own"
+    quiet: true
+  loop: "{{ openbao_approles }}"
+  loop_control:
+    label: "{{ item.name }}"
+
+- name: OpenBao config | Require each named policy once
+  ansible.builtin.assert:
+    that: item.policies is not defined or item.policies | unique | length == item.policies | length
+    fail_msg: "openbao_approles entry {{ item.name }} must list each policy in policies once"
     quiet: true
   loop: "{{ openbao_approles }}"
   loop_control:
@@ -210,6 +258,15 @@
         msg: openbao_config would enable jwt/
       changed_when: true
       when: openbao_jwt_roles | length > 0
+
+    - name: OpenBao config | Report each named policy while OpenBao isn't running
+      ansible.builtin.debug:
+        msg: "openbao_config would write the policy {{ openbao_consumer.name }}"
+      changed_when: true
+      loop: "{{ openbao_policies }}"
+      loop_control:
+        loop_var: openbao_consumer
+        label: "{{ openbao_consumer.name }}"
 
     - name: OpenBao config | Report each consumer while OpenBao isn't running
       ansible.builtin.include_tasks: report-consumer.yml
@@ -393,6 +450,13 @@
 
     - name: OpenBao config | Manage jwt/ and the listed JWT roles
       ansible.builtin.include_tasks: jwt.yml
+
+    - name: OpenBao config | Manage each named policy
+      ansible.builtin.include_tasks: policy.yml
+      loop: "{{ openbao_policies }}"
+      loop_control:
+        loop_var: openbao_consumer
+        label: "{{ openbao_consumer.name }}"
 
     - name: OpenBao config | Manage each consumer
       ansible.builtin.include_tasks: consumer.yml

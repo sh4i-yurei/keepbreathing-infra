@@ -8,29 +8,10 @@
     openbao_config_token_bound_cidrs: "{{ openbao_config_bound_cidrs | openbao_token_bound_cidrs }}"
 
 - name: OpenBao config verify | Build the wanted consumer policy
-  ansible.builtin.include_tasks: consumer-policy.yml
-
-- name: OpenBao config verify | Read the consumer policy
-  ansible.builtin.uri:
-    url: "http://127.0.0.1:{{ openbao_port }}/v1/sys/policies/acl/{{ openbao_consumer.name }}"
-    method: GET
-    headers:
-      X-Forwarded-For: "{{ openbao_self_address }}"
-      X-Vault-Token: "{{ openbao_config_verify_login.json.auth.client_token }}"
-    status_code: [200, 404]
-    return_content: true
-  register: openbao_config_verify_policy
-  changed_when: false
-  check_mode: false
-  no_log: true
-
-- name: OpenBao config verify | Require the consumer policy
-  ansible.builtin.assert:
-    that:
-      - openbao_config_verify_policy.status == 200
-      - openbao_config_verify_policy.json.data.policy | default('') == openbao_config_wanted_policy
-    fail_msg: "the policy {{ openbao_consumer.name }} must match openbao_approles"
-    quiet: true
+  ansible.builtin.include_tasks: verify-policy.yml
+  vars:
+    openbao_config_policy_source: openbao_approles
+  when: openbao_consumer.policies is not defined
 
 - name: OpenBao config verify | Read the consumer AppRole
   ansible.builtin.uri:
@@ -56,7 +37,7 @@
       - openbao_config_verify_role.json.data.token_bound_cidrs | default([]) == openbao_config_token_bound_cidrs
       - openbao_config_verify_role.json.data.token_ttl | default(-1) == 300
       - openbao_config_verify_role.json.data.token_max_ttl | default(-1) == 300
-      - openbao_config_verify_role.json.data.token_policies | default([]) == [openbao_consumer.name]
+      - openbao_config_verify_role.json.data.token_policies | default([]) | sort == openbao_consumer.policies | default([openbao_consumer.name]) | sort
     fail_msg: "the AppRole {{ openbao_consumer.name }} must have the settings decision 51 sets"
     quiet: true
 

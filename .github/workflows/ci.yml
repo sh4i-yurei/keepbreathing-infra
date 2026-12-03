@@ -736,7 +736,7 @@ jobs:
         run: |
           had_credstore=0
           if test -d /etc/credstore.encrypted; then had_credstore=1; else sudo mkdir /etc/credstore.encrypted; fi
-          for path in /etc/credstore.encrypted/credsvc-role-id /etc/credstore.encrypted/credsvc-secret-id /etc/credstore.encrypted/credtwo-role-id /etc/credstore.encrypted/credtwo-secret-id /usr/local/libexec/openbao-credential-check; do
+          for path in /etc/credstore.encrypted/credsvc-role-id /etc/credstore.encrypted/credsvc-secret-id /etc/credstore.encrypted/credtwo-role-id /etc/credstore.encrypted/credtwo-secret-id /usr/local/libexec/openbao-credential-check /usr/local/sbin/systemd-run; do
             printf 'existing credential file\n' | sudo tee "$path" > /dev/null
             if sudo env "PATH=$PATH" "ANSIBLE_COLLECTIONS_PATH=$HOME/.ansible/collections" bash tests/openbao_client/run.sh > /tmp/openbao-client-existing-credential.log 2>&1; then
               echo "ASSERTION FAILED: pre-existing $path was accepted"; exit 1
@@ -770,6 +770,8 @@ jobs:
           if test -e /usr/local/bin/openbao-read; then echo 'ASSERTION FAILED: full driver left /usr/local/bin/openbao-read'; exit 1; fi
           if test -e /usr/local/bin/openbao-podman-secret; then echo 'ASSERTION FAILED: full driver left /usr/local/bin/openbao-podman-secret'; exit 1; fi
           if test -e /etc/openbao; then echo 'ASSERTION FAILED: full driver left /etc/openbao'; exit 1; fi
+          if test -e /usr/local/sbin/systemd-run; then echo 'ASSERTION FAILED: full driver left /usr/local/sbin/systemd-run'; exit 1; fi
+          if compgen -G '/run/openbao-credential-check.*' >/dev/null; then echo 'ASSERTION FAILED: full driver left an answer folder'; exit 1; fi
           for path in /etc/credstore.encrypted/credsvc-role-id /etc/credstore.encrypted/credsvc-secret-id /etc/credstore.encrypted/credtwo-role-id /etc/credstore.encrypted/credtwo-secret-id /usr/local/libexec/openbao-credential-check; do
             if test -e "$path"; then echo "ASSERTION FAILED: full driver left $path"; exit 1; fi
           done

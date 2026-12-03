@@ -18,7 +18,7 @@
       until: >-
         podman_exporter_metrics.status == 200 and
         (podman_exporter_expected_containers | reject('in', podman_exporter_metrics.content
-        | regex_findall('podman_container_state\\{[^}]*name="([^"]+)"[^}]*\\} 2')) | list) == []
+        | podman_container_states | dict2items | selectattr('value', 'eq', 2) | map(attribute='key') | list) | list) == []
       retries: 20
       delay: 6
       no_log: true

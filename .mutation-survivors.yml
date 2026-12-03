@@ -232,3 +232,11 @@
   reason: "HTTP header names are case insensitive, and urllib capitalizes every request header name before sending; the same Authorization header goes out."
 - mutant: ansible.roles.ticket_band.files.ticket-digest.x_revoke__mutmut_18
   reason: "HTTP header names are case insensitive, and urllib capitalizes every request header name before sending; the same Authorization header goes out."
+- mutant: ansible.filter_plugins.podman_container_states.x_podman_container_states__mutmut_13
+  reason: "An empty line also fails the metric-name match, so changing the empty-line guard cannot change the returned states or error."
+- mutant: ansible.filter_plugins.podman_container_states.x_podman_container_states__mutmut_16
+  reason: "A comment line also fails the exact metric-name match, so changing the comment guard cannot change the returned states or error."
+- mutant: ansible.filter_plugins.podman_container_states.x_podman_container_states__mutmut_46
+  reason: "The full sample grammar permits only blanks and tabs at either edge of the label body, so default stripping removes exactly the same characters."
+- mutant: ansible.filter_plugins.podman_container_states.x_podman_container_states__mutmut_52
+  reason: "The full sample grammar permits only blanks and tabs at either edge of the label body, so adding X to the strip set cannot change a parsed body."

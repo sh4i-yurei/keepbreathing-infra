@@ -205,7 +205,8 @@ marker_before=$(stat -c %Y /srv/pgtest-data/postgres/18/docker/PG_VERSION)
 stop_start=$(date +%s)
 as_user systemctl --user stop engineserv-pod.service
 (( $(date +%s) - stop_start <= 60 )) || fail 'PostgreSQL exceeded its stop timeout'
-as_user journalctl --user -u engineserv-postgres.service --no-pager -n 30 | grep -Fq 'database system is shut down' || fail 'PostgreSQL did not shut down cleanly'
+as_user journalctl --user -u engineserv-postgres.service --no-pager -n 30 >"$work/shutdown.log"
+grep -Fq 'database system is shut down' "$work/shutdown.log" || fail 'PostgreSQL did not shut down cleanly'
 as_user podman create --name engineserv-postgres "$image" >"$work/stale-id"
 play role "$work/stale.log" pgtest || fail 'stale container replacement failed'
 [[ $(printf 'SELECT id FROM driver_row;\n' | psql_local -d engine) == 7 ]] || fail 'row did not survive restart'

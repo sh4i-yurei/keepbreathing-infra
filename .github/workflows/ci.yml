@@ -732,6 +732,20 @@ jobs:
           test "$(cat /etc/ticket-digest.json)" = 'existing digest file'
           if id tbclient >/dev/null 2>&1; then echo 'ASSERTION FAILED: a refusal created tbclient'; exit 1; fi
           sudo rm /etc/ticket-digest.json
+      - name: Existing credential files are preserved
+        run: |
+          had_credstore=0
+          if test -d /etc/credstore.encrypted; then had_credstore=1; else sudo mkdir /etc/credstore.encrypted; fi
+          for path in /etc/credstore.encrypted/credsvc-role-id /etc/credstore.encrypted/credsvc-secret-id /etc/credstore.encrypted/credtwo-role-id /etc/credstore.encrypted/credtwo-secret-id /usr/local/libexec/openbao-credential-check; do
+            printf 'existing credential file\n' | sudo tee "$path" > /dev/null
+            if sudo env "PATH=$PATH" "ANSIBLE_COLLECTIONS_PATH=$HOME/.ansible/collections" bash tests/openbao_client/run.sh > /tmp/openbao-client-existing-credential.log 2>&1; then
+              echo "ASSERTION FAILED: pre-existing $path was accepted"; exit 1
+            fi
+            grep -Fx "ASSERTION FAILED: $path already exists" /tmp/openbao-client-existing-credential.log
+            test "$(cat "$path")" = 'existing credential file'
+            sudo rm "$path"
+          done
+          if test "$had_credstore" = 0; then sudo rmdir /etc/credstore.encrypted; fi
       - name: openbao_client role integration cases
         run: |
           sudo cp -p /etc/environment /tmp/openbao-client-environment-before
@@ -756,6 +770,9 @@ jobs:
           if test -e /usr/local/bin/openbao-read; then echo 'ASSERTION FAILED: full driver left /usr/local/bin/openbao-read'; exit 1; fi
           if test -e /usr/local/bin/openbao-podman-secret; then echo 'ASSERTION FAILED: full driver left /usr/local/bin/openbao-podman-secret'; exit 1; fi
           if test -e /etc/openbao; then echo 'ASSERTION FAILED: full driver left /etc/openbao'; exit 1; fi
+          for path in /etc/credstore.encrypted/credsvc-role-id /etc/credstore.encrypted/credsvc-secret-id /etc/credstore.encrypted/credtwo-role-id /etc/credstore.encrypted/credtwo-secret-id /usr/local/libexec/openbao-credential-check; do
+            if test -e "$path"; then echo "ASSERTION FAILED: full driver left $path"; exit 1; fi
+          done
           for path in /usr/local/libexec/ticket-digest /etc/ticket-digest.json /etc/systemd/system/ticket-digest.service /etc/systemd/system/ticket-digest.timer /run/systemd/system/ticket-digest.service.d/driver-hold.conf /run/ticket-digest-driver-permit /var/lib/systemd/timers/stamp-ticket-digest.timer; do
             if test -e "$path"; then echo "ASSERTION FAILED: full driver left $path"; exit 1; fi
           done

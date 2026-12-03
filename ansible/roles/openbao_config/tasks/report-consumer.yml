@@ -2,6 +2,7 @@
   ansible.builtin.debug:
     msg: "openbao_config would write the policy {{ openbao_consumer.name }}"
   changed_when: true
+  when: openbao_consumer.policies is not defined
 
 - name: OpenBao config | Report the AppRole while OpenBao isn't running
   ansible.builtin.debug:

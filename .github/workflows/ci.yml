@@ -742,7 +742,7 @@ jobs:
               echo "ASSERTION FAILED: pre-existing $path was accepted"; exit 1
             fi
             grep -Fx "ASSERTION FAILED: $path already exists" /tmp/openbao-client-existing-credential.log
-            test "$(cat "$path")" = 'existing credential file'
+            test "$(sudo cat "$path")" = 'existing credential file'
             sudo rm "$path"
           done
           if test "$had_credstore" = 0; then sudo rmdir /etc/credstore.encrypted; fi

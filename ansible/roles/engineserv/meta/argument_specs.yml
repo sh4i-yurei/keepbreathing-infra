@@ -1,7 +1,7 @@
 ---
 argument_specs:
   main:
-    short_description: Mount EngineServ's data disk and check its clock
+    short_description: Mount EngineServ's data disk, check its clock and run PostgreSQL
     options:
       engineserv_container_user:
         type: str
@@ -19,6 +19,20 @@ argument_specs:
         type: float
         required: false
         description: The maximum allowed clock offset in seconds, defaulting to 0.1.
+      engineserv_database_verifiers:
+        type: dict
+        required: true
+        no_log: true
+        description: SCRAM-SHA-256 verifiers for the four database logins.
+      engineserv_postgres_image:
+        type: str
+        required: false
+        description: The pinned PostgreSQL image with pgvector.
+      engineserv_postgres_stop_timeout:
+        type: int
+        required: false
+        default: 60
+        description: Seconds allowed for PostgreSQL to stop cleanly.
   account:
     short_description: Create the account EngineServ's containers run under
     options:

@@ -6,6 +6,9 @@
     fail_msg: "engineserv: engineserv_data_uuid {{ engineserv_data_uuid }} is not a filesystem UUID"
     quiet: true
 
+- name: Check EngineServ's PostgreSQL inputs
+  ansible.builtin.import_tasks: inputs.yml
+
 - name: Mount the data disk
   ansible.builtin.import_tasks: data-disk.yml
 
@@ -14,3 +17,18 @@
 
 - name: Verify the clock
   ansible.builtin.import_tasks: clock-verify.yml
+
+- name: Configure EngineServ's PostgreSQL
+  ansible.builtin.import_tasks: postgres.yml
+
+- name: Verify EngineServ's PostgreSQL
+  ansible.builtin.import_tasks: postgres-verify.yml
+
+- name: Forward EngineServ's PostgreSQL over the tailnet
+  ansible.builtin.import_tasks: tailscale-tcp.yml
+
+- name: Verify EngineServ's PostgreSQL forward
+  ansible.builtin.import_tasks: tailscale-tcp-verify.yml
+
+- name: Verify EngineServ's PostgreSQL listeners
+  ansible.builtin.import_tasks: listeners-verify.yml

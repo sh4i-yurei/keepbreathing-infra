@@ -1,0 +1,36 @@
+#!/usr/bin/env python3
+"""A stateful fake for the EngineServ TCP forward tests."""
+
+import json
+import os
+from pathlib import Path
+import re
+import sys
+
+
+args = sys.argv[1:]
+status_path = Path(os.environ["FAKE_TAILSCALE_STATUS"])
+if args == ["serve", "status", "--json"]:
+    sys.stdout.write(status_path.read_text())
+elif args == ["ip"]:
+    print("100.107.182.46")
+    print("fd7a:115c:a1e0::1331:b62f")
+else:
+    with Path(os.environ["FAKE_TAILSCALE_CALLS"]).open("a") as calls:
+        calls.write(" ".join(args) + "\n")
+    forward = (
+        len(args) == 5
+        and args[:3] == ["serve", "--bg", "--yes"]
+        and re.fullmatch(r"--tcp=(\d+)", args[3])
+        and re.fullmatch(r"tcp://(.+)", args[4])
+    )
+    if forward:
+        if os.environ.get("FAKE_TAILSCALE_STATIC") != "1":
+            status = json.loads(status_path.read_text())
+            status.setdefault("TCP", {})[args[3].removeprefix("--tcp=")] = {
+                "TCPForward": args[4].removeprefix("tcp://")
+            }
+            status_path.write_text(json.dumps(status, indent=2) + "\n")
+    else:
+        print("fake-tailscale: unsupported arguments: " + " ".join(args), file=sys.stderr)
+        sys.exit(2)

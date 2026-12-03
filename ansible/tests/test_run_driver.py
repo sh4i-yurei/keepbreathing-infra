@@ -150,11 +150,12 @@ def test_job_without_working_directory_runs_from_the_repository_root(tmp_path):
         "b2-copy",
         "backup-server",
         "break-glass-sheet",
+        "engineserv-postgres",
         "hub-backup-disk",
         "vaultwarden-backup",
     ],
 )
-def test_driver_jobs_that_need_host_root_are_refused_before_podman_starts(
+def test_driver_jobs_not_proven_rootless_are_refused_before_podman_starts(
     job, fake, capsys
 ):
     podman, calls = fake
@@ -162,8 +163,7 @@ def test_driver_jobs_that_need_host_root_are_refused_before_podman_starts(
     assert main([job], podman=podman) == 2
 
     assert capsys.readouterr().err == (
-        f"{job} needs root in the host's own namespace (loop devices or security attributes), "
-        "which a rootless container does not have. It runs in CI only. "
+        f"{job} is not proven to run in a rootless container. It runs in CI only. "
         "Local jobs: b2-bucket, baseline-container-account, hub-pull, openbao, openbao-backup, openbao-client, openbao-config, staging, ticket-band, web\n"
     )
     assert calls() == []
@@ -530,7 +530,7 @@ def test_only_a_job_running_a_test_folders_run_sh_counts_as_a_driver(
     assert main([job], podman=podman, root=tmp_path) == 2
 
     err = capsys.readouterr().err
-    assert err.startswith(f"{job} needs root") is driver
+    assert err.startswith(f"{job} is not proven") is driver
     assert err.startswith(f"{job} is not a driver job") is not driver
     assert calls() == []
 

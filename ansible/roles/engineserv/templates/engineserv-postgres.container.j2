@@ -1,0 +1,20 @@
+# Managed by Ansible (roles/engineserv). Edits here are overwritten.
+[Unit]
+Description=EngineServ PostgreSQL
+
+[Container]
+ContainerName=engineserv-postgres
+Image={{ engineserv_postgres_image }}
+Pod=engineserv.pod
+LogDriver=journald
+Volume={{ engineserv_data_mount_point }}/postgres:/var/lib/postgresql:Z
+Volume=/home/{{ engineserv_container_user }}/.config/engineserv/pg_hba.conf:/etc/postgresql/pg_hba.conf:ro,Z
+Secret=engineserv-postgres-superuser,type=env,target=POSTGRES_PASSWORD
+Exec=postgres -c hba_file=/etc/postgresql/pg_hba.conf -c listen_addresses=127.0.0.1
+StopTimeout={{ engineserv_postgres_stop_timeout }}
+
+[Service]
+Restart=always
+
+[Install]
+WantedBy=default.target

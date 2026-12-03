@@ -2,3 +2,6 @@
 engineserv_container_user: "{{ baseline_container_user }}"
 engineserv_data_mount_point: /srv/engine-data
 engineserv_clock_max_offset: 0.1
+# pgvector 0.8.7-pg18, with PostgreSQL 18.7.
+engineserv_postgres_image: docker.io/pgvector/pgvector@sha256:4bdc16048580b56345bca441bffe8d9b45dd2f5d76963808c853df1661df6e00
+engineserv_postgres_stop_timeout: 60

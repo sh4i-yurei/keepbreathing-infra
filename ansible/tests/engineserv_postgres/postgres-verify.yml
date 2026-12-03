@@ -1,0 +1,13 @@
+---
+- name: Verify EngineServ's PostgreSQL state
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Read workload account details
+      ansible.builtin.getent:
+        database: passwd
+    - name: Check the pod, logins, database and vector extension
+      ansible.builtin.import_role:
+        name: engineserv
+        tasks_from: postgres-verify

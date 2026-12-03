@@ -23,8 +23,16 @@ podman_exporter_listen_address: "100.107.182.46:9882"
 podman_exporter_allowed_sources: "{{ node_exporter_allowed_sources }}"
 podman_exporter_expected_containers:
   - podman-exporter
+  - engineserv-postgres
 podman_exporter_basic_auth_password: "{{ lookup('vault_secret', 'podman_exporter prometheus (' ~ inventory_hostname ~ ')') }}"
 podman_exporter_basic_auth_hash: "{{ lookup('vault_secret', 'podman_exporter prometheus (' ~ inventory_hostname ~ ')', field='bcrypt') }}"
 
 # The existing XFS data disk is identified by its filesystem UUID.
 engineserv_data_uuid: 4f849633-70d7-40d0-ace5-30cd44fff1b5
+
+# The vault item holds verifiers only; usable database passwords stay in OpenBao.
+engineserv_database_verifiers:
+  engine_migrate: "{{ lookup('vault_secret', 'engine database verifiers (engineserv)', field='engine_migrate') }}"
+  engine_runtime: "{{ lookup('vault_secret', 'engine database verifiers (engineserv)', field='engine_runtime') }}"
+  engine_inbox: "{{ lookup('vault_secret', 'engine database verifiers (engineserv)', field='engine_inbox') }}"
+  engine_backup: "{{ lookup('vault_secret', 'engine database verifiers (engineserv)', field='engine_backup') }}"

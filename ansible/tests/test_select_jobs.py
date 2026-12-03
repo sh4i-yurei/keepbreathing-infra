@@ -20,6 +20,7 @@ JOBS = {
     "baseline-container-account",
     "break-glass-sheet",
     "engineserv-host",
+    "engineserv-postgres",
     "hub-backup-disk",
     "hub-pull",
     "openbao",
@@ -83,6 +84,11 @@ DIFF_111 = [
             {"openbao", "openbao-backup", "openbao-client", "openbao-config"},
         ),
         (
+            ["ansible/roles/engineserv/tasks/main.yml"],
+            False,
+            {"engineserv-host", "engineserv-postgres"},
+        ),
+        (
             ["ansible/tests/lib/undo.sh"],
             False,
             {
@@ -90,6 +96,7 @@ DIFF_111 = [
                 "baseline-container-account",
                 "backup-prune",
                 "break-glass-sheet",
+                "engineserv-postgres",
                 "hub-pull",
                 "openbao",
                 "openbao-backup",
@@ -122,7 +129,7 @@ DIFF_111 = [
         (
             ["ansible/roles/baseline/tasks/main.yml"],
             False,
-            {"baseline-container-account", "web"},
+            {"baseline-container-account", "engineserv-postgres", "web"},
         ),
         (["ansible/tests/test_ci_python.py", "README.md"], False, set()),
         (["ansible/tests/test_run_driver.py", "ci/run_driver.py"], False, set()),
@@ -398,7 +405,7 @@ def test_main_selects_readers_of_both_rename_paths(tmp_path, monkeypatch, capsys
     monkeypatch.setenv("GITHUB_OUTPUT", str(output))
     main("push", "refs/heads/feature", repo)
     assert output.read_text().splitlines() == ["full=false"] + [
-        f"{job.replace('-', '_')}={'true' if job in {'b2-copy', 'backup-prune', 'baseline-container-account', 'break-glass-sheet', 'hub-pull', 'openbao', 'openbao-backup', 'openbao-client', 'openbao-config', 'staging', 'ticket-band', 'vaultwarden-backup', 'web'} else 'false'}"
+        f"{job.replace('-', '_')}={'true' if job in {'b2-copy', 'backup-prune', 'baseline-container-account', 'break-glass-sheet', 'engineserv-postgres', 'hub-pull', 'openbao', 'openbao-backup', 'openbao-client', 'openbao-config', 'staging', 'ticket-band', 'vaultwarden-backup', 'web'} else 'false'}"
         for job in sorted(JOBS)
     ]
     assert capsys.readouterr().out == output.read_text()

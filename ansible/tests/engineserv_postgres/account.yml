@@ -1,0 +1,16 @@
+---
+- name: Prepare EngineServ's container account
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Create EngineServ's workload account
+      ansible.builtin.import_role:
+        name: engineserv
+        tasks_from: account
+    - name: Configure the workload account for rootless containers
+      ansible.builtin.import_role:
+        name: baseline
+        tasks_from: container-account
+      vars:
+        baseline_container_user: "{{ engineserv_container_user }}"

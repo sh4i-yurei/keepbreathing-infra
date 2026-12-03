@@ -1,0 +1,35 @@
+---
+- name: Configure EngineServ's PostgreSQL and tailnet path
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  environment:
+    PATH: "{{ lookup('ansible.builtin.env', 'FAKE_TAILSCALE_BIN') }}:{{ lookup('ansible.builtin.env', 'PATH') }}"
+    FAKE_TAILSCALE_STATUS: "{{ lookup('ansible.builtin.env', 'FAKE_TAILSCALE_STATUS') }}"
+    FAKE_TAILSCALE_CALLS: "{{ lookup('ansible.builtin.env', 'FAKE_TAILSCALE_CALLS') }}"
+    FAKE_TAILSCALE_STATIC: "{{ lookup('ansible.builtin.env', 'FAKE_TAILSCALE_STATIC') }}"
+  tasks:
+    - name: Validate database verifiers
+      ansible.builtin.import_role:
+        name: engineserv
+        tasks_from: inputs
+    - name: Configure PostgreSQL's pod and database
+      ansible.builtin.import_role:
+        name: engineserv
+        tasks_from: postgres
+    - name: Verify PostgreSQL's pod and database
+      ansible.builtin.import_role:
+        name: engineserv
+        tasks_from: postgres-verify
+    - name: Configure the tailnet TCP forward
+      ansible.builtin.import_role:
+        name: engineserv
+        tasks_from: tailscale-tcp
+    - name: Verify the tailnet TCP forward
+      ansible.builtin.import_role:
+        name: engineserv
+        tasks_from: tailscale-tcp-verify
+    - name: Verify PostgreSQL's listeners
+      ansible.builtin.import_role:
+        name: engineserv
+        tasks_from: listeners-verify

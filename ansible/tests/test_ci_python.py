@@ -17,6 +17,7 @@ COLLECTION_JOBS = (
     "baseline-container-account",
     "break-glass-sheet",
     "engineserv-host",
+    "engineserv-postgres",
     "hub-backup-disk",
     "hub-pull",
     "openbao",
@@ -101,7 +102,7 @@ def test_architecture_describes_collection_cache_and_python_exception():
         if line.startswith("| `.github/workflows/ci.yml` |")
     )
     assert (
-        "nineteen jobs restore Ansible collections from a cache keyed on `ansible/collections/requirements.yml`"
+        "twenty jobs restore Ansible collections from a cache keyed on `ansible/collections/requirements.yml`"
         in row
     )
     assert (

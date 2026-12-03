@@ -34,8 +34,6 @@
   force_handlers: true
   roles:
     - node_exporter
-    - role: podman_exporter
-      when: podman_exporter_enabled | default(false) | bool
     - journal_gateway
 
 - name: EngineServ
@@ -43,3 +41,10 @@
   force_handlers: true
   roles:
     - engineserv
+
+- name: EngineServ's container exporter
+  hosts: engineserv
+  force_handlers: true
+  roles:
+    - role: podman_exporter
+      when: podman_exporter_enabled | default(false) | bool

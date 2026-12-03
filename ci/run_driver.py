@@ -24,8 +24,10 @@ from ci.select_jobs import driver_jobs
 
 # Jobs proven to run in a rootless container on 2026-11-05, with ticket-band and
 # openbao-config added on 2026-11-06, openbao-backup on 2026-11-08 and
-# baseline-container-account on 2026-11-11, and staging and web on 2026-11-18. The other driver jobs mount
-# loop devices or set security.* attributes, which need root in the host's own namespace.
+# baseline-container-account on 2026-11-11, and staging and web on 2026-11-18. The other driver jobs
+# are not proven to run in a rootless container. Most mount loop devices or set security.*
+# attributes, which need root in the host's own namespace; engineserv-postgres uses only a tmpfs
+# and rootless Podman and has not yet been run there.
 LOCAL_JOBS = (
     "b2-bucket",
     "baseline-container-account",
@@ -346,9 +348,7 @@ def main(argv, podman=None, root=None):
         drivers, _ = driver_jobs(root)
         if args.job in drivers:
             print(
-                f"{args.job} needs root in the host's own namespace (loop devices or security "
-                "attributes), which a rootless container does not have. It runs in CI only. "
-                f"Local jobs: {local}",
+                f"{args.job} is not proven to run in a rootless container. It runs in CI only. Local jobs: {local}",
                 file=sys.stderr,
             )
         else:

@@ -1,0 +1,40 @@
+---
+- name: Require a mapping of database verifiers
+  ansible.builtin.fail:
+    msg: "engineserv: engineserv_database_verifiers is not a mapping"
+  when: engineserv_database_verifiers is not defined or engineserv_database_verifiers is not mapping
+
+- name: Check database verifier names
+  ansible.builtin.set_fact:
+    engineserv_verifier_names_valid: >-
+      {{ (engineserv_database_verifiers.keys() | list | sort) ==
+         (['engine_migrate', 'engine_runtime', 'engine_inbox', 'engine_backup'] | sort) }}
+  no_log: true
+
+- name: Require exactly the four database logins
+  ansible.builtin.fail:
+    msg: "engineserv: engineserv_database_verifiers must name exactly engine_migrate, engine_runtime, engine_inbox and engine_backup"
+  when: not engineserv_verifier_names_valid
+
+- name: Find invalid database verifiers
+  ansible.builtin.set_fact:
+    engineserv_invalid_verifiers: >-
+      {{ (engineserv_invalid_verifiers | default([])) +
+         ([item] if engineserv_database_verifiers[item] is not match(
+           '^SCRAM-SHA-256\$4096:[A-Za-z0-9+/]+={0,2}\$[A-Za-z0-9+/]+={0,2}:[A-Za-z0-9+/]+={0,2}\Z'
+         ) else []) }}
+  loop:
+    - engine_migrate
+    - engine_runtime
+    - engine_inbox
+    - engine_backup
+  loop_control:
+    label: "{{ item }}"
+  no_log: true
+
+- name: Require SCRAM-SHA-256 verifiers
+  ansible.builtin.fail:
+    msg: >-
+      engineserv: engineserv_database_verifiers.{{ engineserv_invalid_verifiers[0] }}
+      is not a SCRAM-SHA-256 verifier; give the verifier from the vault item, never a password
+  when: engineserv_invalid_verifiers | length > 0

@@ -1,15 +1,11 @@
 ---
-- name: OpenBao config | Start the wanted token-bound address list
+- name: OpenBao config | Set the consumer's bound address list
   ansible.builtin.set_fact:
-    openbao_config_token_bound_cidrs: []
+    openbao_config_bound_cidrs: "{{ openbao_consumer.bound_cidrs | default(openbao_approle_bound_cidrs) }}"
 
-- name: OpenBao config | Normalize full-length token-bound addresses
+- name: OpenBao config | Set the consumer's token-bound address list
   ansible.builtin.set_fact:
-    openbao_config_token_bound_cidrs: >-
-      {{ openbao_config_token_bound_cidrs +
-         [item.rsplit('/', 1)[0] if ((':' in item and item.endswith('/128')) or
-                                     (':' not in item and item.endswith('/32'))) else item] }}
-  loop: "{{ openbao_approle_bound_cidrs }}"
+    openbao_config_token_bound_cidrs: "{{ openbao_config_bound_cidrs | openbao_token_bound_cidrs }}"
 
 - name: OpenBao config | Build the wanted consumer policy
   ansible.builtin.include_tasks: consumer-policy.yml
@@ -19,7 +15,7 @@
     openbao_config_wanted_role:
       secret_id_ttl: 0
       secret_id_num_uses: 0
-      secret_id_bound_cidrs: "{{ openbao_approle_bound_cidrs }}"
+      secret_id_bound_cidrs: "{{ openbao_config_bound_cidrs }}"
       token_bound_cidrs: "{{ openbao_config_token_bound_cidrs }}"
       token_ttl: 300
       token_max_ttl: 300
@@ -80,7 +76,7 @@
          (openbao_config_role.status == 200 and (
           openbao_config_role.json.data.secret_id_ttl != 0 or
           openbao_config_role.json.data.secret_id_num_uses != 0 or
-          openbao_config_role.json.data.secret_id_bound_cidrs != openbao_approle_bound_cidrs or
+          openbao_config_role.json.data.secret_id_bound_cidrs != openbao_config_bound_cidrs or
           openbao_config_role.json.data.token_bound_cidrs != openbao_config_wanted_role.token_bound_cidrs or
           openbao_config_role.json.data.token_ttl != 300 or
           openbao_config_role.json.data.token_max_ttl != 300 or
@@ -100,7 +96,7 @@
       X-Forwarded-For: "{{ openbao_self_address }}"
       X-Vault-Token: "{{ openbao_config_login.json.auth.client_token }}"
     body_format: json
-    body: "{{ openbao_config_wanted_role | combine({'token_bound_cidrs': openbao_approle_bound_cidrs}) }}"
+    body: "{{ openbao_config_wanted_role | combine({'token_bound_cidrs': openbao_config_bound_cidrs}) }}"
     status_code: [204]
   when: not ansible_check_mode and openbao_config_role_differs
   no_log: true

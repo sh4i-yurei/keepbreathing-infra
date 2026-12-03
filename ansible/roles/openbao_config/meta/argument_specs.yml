@@ -63,6 +63,9 @@ argument_specs:
                 type: list
                 elements: str
                 required: true
+          bound_cidrs:
+            type: list
+            elements: str
       openbao_approle_bound_cidrs:
         type: list
         elements: str

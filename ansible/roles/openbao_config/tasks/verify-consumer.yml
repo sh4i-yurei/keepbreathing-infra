@@ -1,15 +1,11 @@
 ---
-- name: OpenBao config verify | Start the wanted token-bound address list
+- name: OpenBao config verify | Set the consumer's bound address list
   ansible.builtin.set_fact:
-    openbao_config_token_bound_cidrs: []
+    openbao_config_bound_cidrs: "{{ openbao_consumer.bound_cidrs | default(openbao_approle_bound_cidrs) }}"
 
-- name: OpenBao config verify | Normalize full-length token-bound addresses
+- name: OpenBao config verify | Set the consumer's token-bound address list
   ansible.builtin.set_fact:
-    openbao_config_token_bound_cidrs: >-
-      {{ openbao_config_token_bound_cidrs +
-         [item.rsplit('/', 1)[0] if ((':' in item and item.endswith('/128')) or
-                                     (':' not in item and item.endswith('/32'))) else item] }}
-  loop: "{{ openbao_approle_bound_cidrs }}"
+    openbao_config_token_bound_cidrs: "{{ openbao_config_bound_cidrs | openbao_token_bound_cidrs }}"
 
 - name: OpenBao config verify | Build the wanted consumer policy
   ansible.builtin.include_tasks: consumer-policy.yml
@@ -56,7 +52,7 @@
       - openbao_config_verify_role.status == 200
       - openbao_config_verify_role.json.data.secret_id_ttl | default(-1) == 0
       - openbao_config_verify_role.json.data.secret_id_num_uses | default(-1) == 0
-      - openbao_config_verify_role.json.data.secret_id_bound_cidrs | default([]) == openbao_approle_bound_cidrs
+      - openbao_config_verify_role.json.data.secret_id_bound_cidrs | default([]) == openbao_config_bound_cidrs
       - openbao_config_verify_role.json.data.token_bound_cidrs | default([]) == openbao_config_token_bound_cidrs
       - openbao_config_verify_role.json.data.token_ttl | default(-1) == 300
       - openbao_config_verify_role.json.data.token_max_ttl | default(-1) == 300

@@ -116,6 +116,7 @@ def test_sign_in_and_revoke(tmp_path, standin):
             "400 invalid role or secret ID",
         ),
         (500, {}, "500 no OpenBao error"),
+        (500, {"errors": "boom"}, "500 no OpenBao error"),
         (502, b"not json", "502 no OpenBao error"),
     ],
 )

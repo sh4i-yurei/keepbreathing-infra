@@ -1373,7 +1373,7 @@ jobs:
           done
           if [[ -e /srv/pgtest-data ]]; then echo 'ASSERTION FAILED: full driver left /srv/pgtest-data'; exit 1; fi
           if [[ -e /var/lib/systemd/linger/pgtest ]]; then echo 'ASSERTION FAILED: full driver left /var/lib/systemd/linger/pgtest'; exit 1; fi
-          if sudo pgrep -f 'engineserv-postgres'; then echo 'ASSERTION FAILED: full driver left engineserv-postgres process'; exit 1; fi
+          if sudo pgrep -af '[e]ngineserv-postgres'; then echo 'ASSERTION FAILED: full driver left engineserv-postgres process'; exit 1; fi
 
   python:
     uses: sh4i-yurei/ci-workflows/.github/workflows/python.yml@abf03158b1efda671529abb6b5b5c6f430d18fc4

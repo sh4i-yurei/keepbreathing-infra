@@ -30,6 +30,12 @@ if [[ -e /usr/local/bin/openbao-podman-secret || -L /usr/local/bin/openbao-podma
   fail '/usr/local/bin/openbao-podman-secret already exists'
 fi
 if [[ -e /etc/openbao || -L /etc/openbao ]]; then fail '/etc/openbao already exists'; fi
+credential_paths=(/etc/credstore.encrypted/credsvc-role-id /etc/credstore.encrypted/credsvc-secret-id
+  /etc/credstore.encrypted/credtwo-role-id /etc/credstore.encrypted/credtwo-secret-id
+  /usr/local/libexec/openbao-credential-check)
+for path in "${credential_paths[@]}"; do
+  if [[ -e $path || -L $path ]]; then fail "$path already exists"; fi
+done
 if listening 8200; then fail '127.0.0.1:8200 is already in use'; fi
 if listening 18300; then fail '127.0.0.1:18300 is already in use'; fi
 if listening 18083; then fail '127.0.0.1:18083 is already in use'; fi
@@ -332,7 +338,8 @@ secrets += [(patterns / name).read_text().rstrip('\n') for name in ('pod-one', '
 key_lines = (patterns / 'app-key-body').read_text().splitlines()
 assert len(key_lines) > 20, len(key_lines)
 secrets += key_lines
-assert len(secrets) == 11 + len(key_lines), len(secrets)
+saved = int((work / 'cred-saved-count').read_text())
+assert len(secrets) == 11 + len(key_lines) + saved, len(secrets)
 logs = sorted(work.glob('*.log'))
 assert len(logs) > 10, logs
 for path in logs:
@@ -1149,6 +1156,181 @@ held=$(files_holding "$patterns/app-key-body" /home/tbclient /etc /tmp /var/tmp)
 [[ -z $held ]] || fail "no file under /home/tbclient, /etc, /tmp or /var/tmp may hold the App's key after the digest: $held"
 printf 'digest journal: %s lines, neither the ntfy token nor the App key\n' "$digest_journal_lines"
 stop_digest_standin
+# An AppRole's ids as host-key systemd credentials (EngineServ's credentials step)
+credential_saved=0
+printf '%s\n' "$credential_saved" >"$work/cred-saved-count"
+credential_store_existed=0
+credential_host_key_existed=0
+[[ -e /etc/credstore.encrypted ]] && credential_store_existed=1
+[[ -e /var/lib/systemd/credential.secret ]] && credential_host_key_existed=1
+undo_credential_files() {
+  rm -f -- "${credential_paths[@]}"
+  if (( ! credential_store_existed )) && [[ -d /etc/credstore.encrypted ]]; then rmdir /etc/credstore.encrypted; fi
+  if (( ! credential_host_key_existed )) && [[ -e /var/lib/systemd/credential.secret ]]; then rm /var/lib/systemd/credential.secret; fi
+}
+undo_add 'remove driver-created encrypted credentials and check' undo_credential_files
+python3 - "$work/cred-config.json" <<'PY'
+import json, sys
+entries = [
+    {"name": "clientsvc", "account": "bltest"},
+    {"name": "othersvc", "account": "blother"},
+    {"name": "tbsvc", "account": "tbclient"},
+    {"name": "credsvc", "files": False},
+]
+with open(sys.argv[1], "w") as output:
+    json.dump({"openbao_approles": entries}, output)
+PY
+play config -e "@$work/cred-config.json"
+stop_proxy
+start_proxy 192.0.2.10
+
+credential_save() {
+  local name=$1
+  systemd-creds decrypt --name="$name" "/etc/credstore.encrypted/$name" - >"$work/cred$((credential_saved + 1))-secret-id"
+  credential_saved=$((credential_saved + 1))
+  printf '%s\n' "$credential_saved" >"$work/cred-saved-count"
+}
+credential_accessor() {
+  local name=$1 status
+  status=$(api LIST "auth/approle/role/$name/secret-id" admin_token)
+  [[ $status == 200 ]] || fail "$name secret ID list must answer 200"
+  python3 - "$work/api.json" <<'PY'
+import json, sys
+keys = json.load(open(sys.argv[1]))['data']['keys']
+assert len(keys) == 1, keys
+print(keys[0])
+PY
+}
+credential_files() {
+  local name=$1 part
+  for part in role-id secret-id; do
+    [[ $(stat -c '%U:%G %a %F' "/etc/credstore.encrypted/$name-$part") == 'root:root 600 regular file' ]] || fail "$name-$part must be root:root 0600"
+    systemd-creds decrypt --name="$name-$part" "/etc/credstore.encrypted/$name-$part" - >"$work/credential-decrypted"
+    if grep -aFq -f "$work/credential-decrypted" "/etc/credstore.encrypted/$name-$part"; then fail "$name-$part must not hold plaintext"; fi
+  done
+  rm -f "$work/credential-decrypted"
+}
+credential_message() {
+  local log=$1 expected=$2
+  grep -Fq "$expected" "$log" || { tail -35 "$log"; fail "credential play must report $expected"; }
+}
+credential_failure_contains() {
+  local label=$1 prefix=$2 fragment=$3
+  shift 3
+  play_index=$((play_index + 1))
+  last_play_log=$work/$label-$play_index.log
+  if ansible-playbook -i localhost, tests/openbao_client/credential.yml "$@" >"$last_play_log" 2>&1; then
+    fail "$label unexpectedly passed"
+  fi
+  python3 - "$last_play_log" "$prefix" "$fragment" <<'PY' || fail "$label failed with the wrong message"
+import json, pathlib, re, sys
+log = pathlib.Path(sys.argv[1]).read_text()
+messages = [json.loads(match) for match in re.findall(r'"msg": ("(?:\\.|[^"\\])*")', log)]
+assert any(message.startswith(sys.argv[2]) and sys.argv[3] in message for message in messages), messages
+PY
+}
+
+play credential
+credential_message "$last_play_log" 'changed: [localhost]'
+credential_files credsvc
+status=$(api GET auth/approle/role/credsvc/role-id admin_token)
+[[ $status == 200 ]] || fail 'credsvc role ID read must answer 200'
+python3 - "$work/api.json" "$work/credsvc-role-id" <<'PY' || fail 'credsvc role ID credential must equal OpenBao role ID'
+import json, pathlib, sys
+role_id = json.load(open(sys.argv[1]))['data']['role_id']
+pathlib.Path(sys.argv[2]).write_text(role_id)
+PY
+credential_saved=$((credential_saved + 1))
+printf '%s\n' "$credential_saved" >"$work/cred-saved-count"
+systemd-creds decrypt --name=credsvc-role-id /etc/credstore.encrypted/credsvc-role-id - | cmp -s "$work/credsvc-role-id" - || fail 'credsvc role ID must decrypt to the live role ID'
+credential_save credsvc-secret-id
+before_accessor=$(credential_accessor credsvc)
+status=$(api POST auth/approle/role/credsvc/secret-id/lookup admin_token "$(python3 - "$work/cred$credential_saved-secret-id" <<'PY'
+import json, pathlib, sys
+print(json.dumps({"secret_id": pathlib.Path(sys.argv[1]).read_text()}))
+PY
+)")
+[[ $status == 200 ]] || fail 'the credential secret ID must be live'
+[[ $(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["data"]["secret_id_accessor"])' "$work/api.json") == "$before_accessor" ]] || fail 'the credential must hold the sole secret ID'
+
+play credential
+recap "$last_play_log" 0
+[[ $(credential_accessor credsvc) == "$before_accessor" ]] || fail 'second run must keep the accessor'
+play credential --check
+if grep -Fq 'openbao_config would' "$last_play_log"; then fail 'unchanged check mode must plan no credential work'; fi
+
+status=$(api POST auth/approle/role/credsvc/secret-id-accessor/destroy admin_token "{\"secret_id_accessor\":\"$before_accessor\"}")
+[[ $status == 204 ]] || fail 'manual secret ID destruction must answer 204'
+play credential --check
+credential_message "$last_play_log" 'openbao_config would issue a secret ID for credsvc and write its credentials'
+play credential
+credential_save credsvc-secret-id
+after_accessor=$(credential_accessor credsvc)
+[[ $after_accessor != "$before_accessor" ]] || fail 'missing secret ID must be reissued'
+before_accessor=$after_accessor
+
+head -c 64 /dev/urandom >/etc/credstore.encrypted/credsvc-secret-id
+play credential
+credential_save credsvc-secret-id
+after_accessor=$(credential_accessor credsvc)
+[[ $after_accessor != "$before_accessor" ]] || fail 'failed decrypt must issue a different secret ID'
+before_accessor=$after_accessor
+
+play credential -e openbao_config_credential_reissue=true
+credential_save credsvc-secret-id
+after_accessor=$(credential_accessor credsvc)
+[[ $after_accessor != "$before_accessor" ]] || fail 'explicit reissue must rotate the accessor'
+before_accessor=$after_accessor
+
+rm /etc/credstore.encrypted/credsvc-role-id
+play credential --check
+credential_message "$last_play_log" 'openbao_config would write the role ID credential for credsvc'
+if grep -Fq 'openbao_config would issue a secret ID' "$last_play_log"; then fail 'role ID loss must not issue a secret ID'; fi
+play credential
+[[ $(credential_accessor credsvc) == "$before_accessor" ]] || fail 'role ID rewrite must keep the accessor'
+
+stop_proxy
+start_proxy 198.51.100.7
+credential_failure_contains credsvc-wrong-address "credsvc's credentials did not sign in: 400 source address" 'unauthorized by CIDR restrictions'
+stop_proxy
+start_proxy 192.0.2.10
+
+python3 - "$work/cred-config.json" <<'PY'
+import json, sys
+path = sys.argv[1]
+data = json.load(open(path))
+data['openbao_approles'].append({"name": "credtwo", "files": False})
+with open(path, 'w') as output:
+    json.dump(data, output)
+PY
+play config -e "@$work/cred-config.json"
+status=$(api POST auth/approle/role/credsvc/secret-id-accessor/destroy admin_token "{\"secret_id_accessor\":\"$before_accessor\"}")
+[[ $status == 204 ]] || fail 'two-AppRole setup must revoke credsvc secret ID'
+play credential -e '{"credential_approles":["credsvc","credtwo"]}'
+credential_save credsvc-secret-id
+credential_save credtwo-secret-id
+credential_files credsvc
+credential_files credtwo
+[[ $(credential_accessor credsvc) != "$before_accessor" ]] || fail 'the two-AppRole run must reissue credsvc secret ID'
+[[ $(credential_accessor credsvc) != $(credential_accessor credtwo) ]] || fail 'the two AppRoles must hold distinct accessors'
+if cmp -s "$work/cred$((credential_saved - 1))-secret-id" "$work/cred$credential_saved-secret-id"; then fail 'AppRoles must have distinct secret IDs'; fi
+status=$(api GET auth/approle/role/credtwo/role-id admin_token)
+[[ $status == 200 ]] || fail 'credtwo role ID read must answer 200'
+python3 - "$work/api.json" "$work/credtwo-role-id" <<'PY' || fail 'credtwo role ID save must work'
+import json, pathlib, sys
+pathlib.Path(sys.argv[2]).write_text(json.load(open(sys.argv[1]))['data']['role_id'])
+PY
+credential_saved=$((credential_saved + 1))
+printf '%s\n' "$credential_saved" >"$work/cred-saved-count"
+systemd-creds decrypt --name=credtwo-role-id /etc/credstore.encrypted/credtwo-role-id - | cmp -s "$work/credtwo-role-id" - || fail 'credtwo role ID must match OpenBao'
+if cmp -s "$work/credsvc-role-id" "$work/credtwo-role-id"; then fail 'AppRoles must have distinct role IDs'; fi
+
+play_fails missing-approle credential 'the AppRole nosuchsvc must exist before its credentials are written; run openbao_config on the OpenBao host first' -e openbao_config_credential_approle=nosuchsvc
+[[ ! -e /etc/credstore.encrypted/nosuchsvc-role-id && ! -e /etc/credstore.encrypted/nosuchsvc-secret-id ]] || fail 'missing AppRole must create no credential'
+play_fails unsafe-approle credential 'openbao_config_credential_approle must match ^[a-z][a-z0-9-]*$' -e openbao_config_credential_approle=Bad_Name
+
+rm -- "${credential_paths[@]}"
+play config
 stop_proxy
 
 no_leftover_tokens

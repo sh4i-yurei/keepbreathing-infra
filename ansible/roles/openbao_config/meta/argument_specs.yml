@@ -1,5 +1,30 @@
 ---
 argument_specs:
+  systemd-credential:
+    short_description: Keep one AppRole ID pair as host-key systemd credentials
+    options:
+      openbao_config_credential_approle:
+        type: str
+        required: true
+      openbao_config_credential_openbao_host:
+        type: str
+        required: true
+      openbao_config_credential_address:
+        type: str
+        required: true
+      openbao_config_credential_reissue:
+        type: bool
+        default: false
+      openbao_port:
+        type: int
+        required: true
+      openbao_self_address:
+        type: str
+        required: true
+      openbao_ansible_password:
+        type: str
+        required: true
+        no_log: true
   main:
     short_description: Manage what's inside OpenBao through its API, as the ansible login
     options:

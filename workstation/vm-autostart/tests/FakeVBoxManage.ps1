@@ -35,8 +35,38 @@ function Wait-ForParallelPeers {
     }
 }
 
+function Get-ListedValue {
+    param([string] $List, [string] $Name)
+    foreach ($entry in @($List -split ',')) {
+        $entry = $entry.Trim()
+        if ($entry -eq $Name) { return $true }
+        $separator = $entry.IndexOf('=')
+        if ($separator -gt 0 -and $entry.Substring(0, $separator) -eq $Name) {
+            return $entry.Substring($separator + 1)
+        }
+    }
+    $null
+}
+
 switch ($Command) {
     'showvminfo' {
+        $saveCalledMarker = Join-Path $root "$VmName.savecalled"
+        $stateAfterSave = Get-ListedValue -List $env:VM_AUTOSTART_STATE_AFTER_SAVE -Name $VmName
+        if ($stateAfterSave -and (Test-Path -LiteralPath $saveCalledMarker)) {
+            if ($stateAfterSave -eq 'error') {
+                [Console]::Error.WriteLine('VBoxManage.exe: error: Code E_FAIL (0x80004005) (extended info not available)')
+                [Console]::Error.WriteLine('VBoxManage.exe: error: Context: "LockMachine(a->session, LockType_Shared)" at line 3328 of file VBoxManageInfo.cpp')
+                exit 1
+            }
+            if ($stateAfterSave -eq 'hang') {
+                Start-Sleep -Seconds 5
+                'VMState="saved"'
+                break
+            }
+            'VMState="{0}"' -f $stateAfterSave
+            break
+        }
+
         if ($scenario -eq 'hung-status') { Start-Sleep -Seconds 5 }
         if ($scenario -eq 'repeated-status-error') {
             [Console]::Error.WriteLine("Fake repeated status failure for '$VmName'.")
@@ -96,6 +126,11 @@ switch ($Command) {
                 New-Item -ItemType File -Path (Join-Path $root "$VmName.acpi") -Force | Out-Null
             }
             'savestate' {
+                New-Item -ItemType File -Path (Join-Path $root "$VmName.savecalled") -Force | Out-Null
+                if (Get-ListedValue -List $env:VM_AUTOSTART_SAVE_FAIL -Name $VmName) {
+                    [Console]::Error.WriteLine('VBoxManage.exe: error: Code E_FAIL (0x80004005) (extended info not available)')
+                    exit 1
+                }
                 if ($scenario -eq 'hung-save') { Start-Sleep -Seconds 5 }
                 New-Item -ItemType File -Path (Join-Path $root "$VmName.saved") -Force | Out-Null
             }

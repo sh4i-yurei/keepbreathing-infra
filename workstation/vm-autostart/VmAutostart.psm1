@@ -145,13 +145,14 @@ function Add-VmStopError {
     param(
         [Parameter(Mandatory = $true)][hashtable] $ErrorsByVm,
         [Parameter(Mandatory = $true)][string] $VmName,
-        [Parameter(Mandatory = $true)][string] $Message
+        [Parameter(Mandatory = $true)][string] $Message,
+        [switch] $AllowDuplicate
     )
 
     if (-not $ErrorsByVm.ContainsKey($VmName)) {
         $ErrorsByVm[$VmName] = New-Object System.Collections.Generic.List[string]
     }
-    if (-not $ErrorsByVm[$VmName].Contains($Message)) {
+    if ($AllowDuplicate -or -not $ErrorsByVm[$VmName].Contains($Message)) {
         $ErrorsByVm[$VmName].Add($Message)
     }
 }
@@ -308,6 +309,7 @@ function Stop-ManagedVms {
                 -TimeoutSeconds $Config.SaveStateCallTimeoutSeconds -Commands @(
                 $vmsToSave | ForEach-Object { @{ VmName = $_; Arguments = @('controlvm', $_, 'savestate') } }
             )
+            $unsavedVms = New-Object System.Collections.Generic.List[string]
             $saveResults | ForEach-Object {
                 $result = $_
                 $elapsedByVm[$result.VmName] = [Math]::Round(
@@ -317,9 +319,30 @@ function Stop-ManagedVms {
                     $actions[$result.VmName] = 'SavedState'
                 }
                 catch {
-                    $actions[$result.VmName] = 'Failed'
+                    $actions[$result.VmName] = if ($result.TimedOut) { 'SaveTimedOut' } else { 'SaveFailed' }
                     Add-VmStopError -ErrorsByVm $errorsByVm -VmName $result.VmName `
                         -Message $_.Exception.Message
+                    $unsavedVms.Add($result.VmName)
+                }
+            }
+
+            if ($unsavedVms.Count -gt 0) {
+                $afterSaveStates = Get-VmStates -VBoxManagePath $VBoxManagePath -VmNames @($unsavedVms) `
+                    -TimeoutSeconds $Config.StatusCallTimeoutSeconds
+                foreach ($stateResult in $afterSaveStates) {
+                    $vmName = $stateResult.VmName
+                    if ($stateResult.TimedOut) {
+                        $line = "State check after savestate timed out for '$vmName' after $($Config.StatusCallTimeoutSeconds) seconds."
+                    }
+                    elseif ($stateResult.Error) { $line = $stateResult.Error }
+                    else {
+                        $line = "State after savestate: $($stateResult.State)."
+                        switch ($stateResult.State) {
+                            'saved' { $actions[$vmName] = 'SavedState' }
+                            'poweroff' { $actions[$vmName] = 'PoweredOff' }
+                        }
+                    }
+                    Add-VmStopError -ErrorsByVm $errorsByVm -VmName $vmName -Message $line -AllowDuplicate
                 }
             }
         }

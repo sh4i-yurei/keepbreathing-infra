@@ -16,7 +16,7 @@ try {
     Write-VmAutostartLog -LogDirectory $LogDirectory -EntryPoint 'stop' -Message 'Stopping managed VMs.'
     $results = @(& $StopAction)
     foreach ($result in $results) {
-        $prefix = if ($result.Action -eq 'Failed') {
+        $prefix = if ($result.Action -in @('SaveFailed', 'SaveTimedOut')) {
             'Failure: '
         }
         elseif ($result.Action -eq 'SavedState' -or $result.Error) {
@@ -31,7 +31,7 @@ try {
     Write-VmAutostartLog -LogDirectory $LogDirectory -EntryPoint 'stop' -Message (
         'Stop completed for {0} managed VMs.' -f $results.Count
     )
-    $failedVms = @($results | Where-Object { $_.Action -eq 'Failed' })
+    $failedVms = @($results | Where-Object { $_.Action -in @('SaveFailed', 'SaveTimedOut') })
     if ($failedVms.Count -gt 0) {
         throw 'Stop failed for: {0}.' -f (($failedVms | ForEach-Object { $_.VmName }) -join ', ')
     }

@@ -20,6 +20,8 @@ Describe 'VM autostart module' {
         Remove-Item Env:VM_AUTOSTART_SCENARIO -ErrorAction SilentlyContinue
         Remove-Item Env:VM_AUTOSTART_DELAY_LOG -ErrorAction SilentlyContinue
         Remove-Item Env:VM_AUTOSTART_PEERS -ErrorAction SilentlyContinue
+        Remove-Item Env:VM_AUTOSTART_SAVE_FAIL -ErrorAction SilentlyContinue
+        Remove-Item Env:VM_AUTOSTART_STATE_AFTER_SAVE -ErrorAction SilentlyContinue
     }
 
     It 'stops every configured running VM through the ACPI power button' {
@@ -206,15 +208,15 @@ Describe 'VM autostart module' {
         $result.Error | Should Match 'timed out.*acpipowerbutton|acpipowerbutton.*timed out'
     }
 
-    It 'enforces the save-state call limit' {
+    It 'M2: reports a save that outlives its limit as SaveTimedOut and reads the state afterwards' {
         $env:VM_AUTOSTART_SCENARIO = 'hung-save'
         $single = $script:config.Clone(); $single.ManagedVms = @('hub')
         $single.StopTimeoutSeconds = 0; $single.SaveStateCallTimeoutSeconds = 0.2
 
         $result = Stop-ManagedVms -Config $single -VBoxManagePath $fakeVBoxManage -DelayAction {}
 
-        $result.Action | Should Be 'Failed'
-        $result.Error | Should Match 'timed out.*savestate|savestate.*timed out'
+        $result.Action | Should BeExactly 'SaveTimedOut'
+        $result.Error | Should Match '^VBoxManage controlvm hub savestate timed out for ''hub'' after [0-9.]+ seconds\.; State after savestate: teleporting\.$'
     }
 
     It 'continues other VMs through shutdown and saves the VM whose ACPI request failed' {
@@ -281,5 +283,144 @@ Describe 'VM autostart module' {
 
         @($result).Count | Should Be (@($script:config.ManagedVms).Count)
         @($result | Where-Object Action -eq 'AlreadyPoweredOff').Count | Should Be (@($script:config.ManagedVms).Count)
+    }
+
+    It 'M1: reports a failed save as SaveFailed, with the state read once afterwards' {
+        $env:VM_AUTOSTART_SCENARIO = 'running-ignore-acpi'
+        $env:VM_AUTOSTART_SAVE_FAIL = 'hub'
+        $env:VM_AUTOSTART_STATE_AFTER_SAVE = 'hub=running'
+        $single = $script:config.Clone(); $single.ManagedVms = @('hub'); $single.StopTimeoutSeconds = 0
+
+        $result = Stop-ManagedVms -Config $single -VBoxManagePath $fakeVBoxManage -DelayAction {}
+
+        $result.Action | Should BeExactly 'SaveFailed'
+        $result.Error | Should BeExactly "VBoxManage controlvm hub savestate failed for 'hub' with exit code 1: VBoxManage.exe: error: Code E_FAIL (0x80004005) (extended info not available); State after savestate: running."
+        $log = @(Get-Content -LiteralPath (Join-Path $script:fakeRoot 'hub.log'))
+        $saveIndex = [array]::IndexOf($log, 'controlvm hub savestate')
+        $saveIndex | Should BeGreaterThan -1
+        @($log[($saveIndex + 1)..($log.Count - 1)] | Where-Object { $_ -eq 'showvminfo hub --machinereadable' }).Count | Should Be 1
+    }
+
+    It 'M3: counts a failed save as SavedState when the VM is saved after all' {
+        $env:VM_AUTOSTART_SCENARIO = 'running-ignore-acpi'
+        $env:VM_AUTOSTART_SAVE_FAIL = 'hub'
+        $env:VM_AUTOSTART_STATE_AFTER_SAVE = 'hub=saved'
+        $single = $script:config.Clone(); $single.ManagedVms = @('hub'); $single.StopTimeoutSeconds = 0
+
+        $result = Stop-ManagedVms -Config $single -VBoxManagePath $fakeVBoxManage -DelayAction {}
+
+        $result.Action | Should BeExactly 'SavedState'
+        $result.Error | Should Match '; State after savestate: saved\.$'
+    }
+
+    It 'M4: counts a failed save as PoweredOff when the VM is powered off after all' {
+        $env:VM_AUTOSTART_SCENARIO = 'running-ignore-acpi'
+        $env:VM_AUTOSTART_SAVE_FAIL = 'hub'
+        $env:VM_AUTOSTART_STATE_AFTER_SAVE = 'hub=poweroff'
+        $single = $script:config.Clone(); $single.ManagedVms = @('hub'); $single.StopTimeoutSeconds = 0
+
+        $result = Stop-ManagedVms -Config $single -VBoxManagePath $fakeVBoxManage -DelayAction {}
+
+        $result.Action | Should BeExactly 'PoweredOff'
+        $result.Error | Should Match '; State after savestate: poweroff\.$'
+    }
+
+    It 'M5: keeps SaveFailed when the VM is aborted after the save' {
+        $env:VM_AUTOSTART_SCENARIO = 'running-ignore-acpi'
+        $env:VM_AUTOSTART_SAVE_FAIL = 'hub'
+        $env:VM_AUTOSTART_STATE_AFTER_SAVE = 'hub=aborted'
+        $single = $script:config.Clone(); $single.ManagedVms = @('hub'); $single.StopTimeoutSeconds = 0
+
+        $result = Stop-ManagedVms -Config $single -VBoxManagePath $fakeVBoxManage -DelayAction {}
+
+        $result.Action | Should BeExactly 'SaveFailed'
+        $result.Error | Should Match '; State after savestate: aborted\.$'
+    }
+
+    It 'M6: counts a timed-out save as SavedState when the VM is saved after all' {
+        $env:VM_AUTOSTART_SCENARIO = 'hung-save'
+        $env:VM_AUTOSTART_STATE_AFTER_SAVE = 'hub=saved'
+        $single = $script:config.Clone(); $single.ManagedVms = @('hub')
+        $single.StopTimeoutSeconds = 0; $single.SaveStateCallTimeoutSeconds = 3
+
+        $result = Stop-ManagedVms -Config $single -VBoxManagePath $fakeVBoxManage -DelayAction {}
+
+        $result.Action | Should BeExactly 'SavedState'
+        $result.Error | Should Match '^VBoxManage controlvm hub savestate timed out for ''hub'' after [0-9.]+ seconds\.'
+    }
+
+    It 'M7: keeps SaveFailed and records the read error when the state read fails' {
+        $env:VM_AUTOSTART_SCENARIO = 'running-ignore-acpi'
+        $env:VM_AUTOSTART_SAVE_FAIL = 'hub'
+        $env:VM_AUTOSTART_STATE_AFTER_SAVE = 'hub=error'
+        $single = $script:config.Clone(); $single.ManagedVms = @('hub'); $single.StopTimeoutSeconds = 0
+
+        $result = Stop-ManagedVms -Config $single -VBoxManagePath $fakeVBoxManage -DelayAction {}
+
+        $result.Action | Should BeExactly 'SaveFailed'
+        $result.Error | Should Match '^VBoxManage controlvm hub savestate failed for .*; VBoxManage showvminfo hub --machinereadable failed for ''hub'' with exit code 1: [\s\S]*LockMachine\(a->session, LockType_Shared\)'
+    }
+
+    It 'M8: reads the state with the status limit, not the save limit' {
+        $env:VM_AUTOSTART_SCENARIO = 'running-ignore-acpi'
+        $env:VM_AUTOSTART_SAVE_FAIL = 'hub'
+        $env:VM_AUTOSTART_STATE_AFTER_SAVE = 'hub=hang'
+        $single = $script:config.Clone(); $single.ManagedVms = @('hub'); $single.StopTimeoutSeconds = 0
+        $single.StatusCallTimeoutSeconds = 0.2; $single.SaveStateCallTimeoutSeconds = 30
+
+        $result = Stop-ManagedVms -Config $single -VBoxManagePath $fakeVBoxManage -DelayAction {}
+
+        $result.Action | Should BeExactly 'SaveFailed'
+        $result.Error | Should Match '; State check after savestate timed out for ''hub'' after 0\.2 seconds\.$'
+    }
+
+    It 'M9: reads again only the VM whose save failed' {
+        $env:VM_AUTOSTART_SCENARIO = 'running-ignore-acpi'
+        $env:VM_AUTOSTART_SAVE_FAIL = 'hub'
+        $env:VM_AUTOSTART_STATE_AFTER_SAVE = 'hub=running'
+        $three = $script:config.Clone(); $three.ManagedVms = @('AlmaServ', 'hub', 'VaultServ'); $three.StopTimeoutSeconds = 0
+
+        $result = Stop-ManagedVms -Config $three -VBoxManagePath $fakeVBoxManage -DelayAction {}
+
+        ($result | Where-Object VmName -eq 'AlmaServ').Action | Should BeExactly 'SavedState'
+        ($result | Where-Object VmName -eq 'VaultServ').Action | Should BeExactly 'SavedState'
+        ($result | Where-Object VmName -eq 'hub').Action | Should BeExactly 'SaveFailed'
+        foreach ($vmName in @('AlmaServ', 'VaultServ', 'hub')) {
+            $log = @(Get-Content -LiteralPath (Join-Path $script:fakeRoot "$vmName.log"))
+            $saveIndex = [array]::IndexOf($log, "controlvm $vmName savestate")
+            $saveIndex | Should BeGreaterThan -1
+            $after = @(if ($saveIndex + 1 -lt $log.Count) { $log[($saveIndex + 1)..($log.Count - 1)] } else { @() })
+            $reads = @($after | Where-Object { $_ -eq "showvminfo $vmName --machinereadable" }).Count
+            $reads | Should Be $(if ($vmName -eq 'hub') { 1 } else { 0 })
+        }
+    }
+
+    It 'M12: tells two failed saves apart by their own state' {
+        $env:VM_AUTOSTART_SCENARIO = 'running-ignore-acpi'
+        $env:VM_AUTOSTART_SAVE_FAIL = 'AlmaServ,hub'
+        $env:VM_AUTOSTART_STATE_AFTER_SAVE = 'AlmaServ=saved,hub=aborted'
+        $two = $script:config.Clone(); $two.ManagedVms = @('AlmaServ', 'hub'); $two.StopTimeoutSeconds = 0
+
+        $result = Stop-ManagedVms -Config $two -VBoxManagePath $fakeVBoxManage -DelayAction {}
+
+        $alma = $result | Where-Object VmName -eq 'AlmaServ'
+        $hub = $result | Where-Object VmName -eq 'hub'
+        $alma.Action | Should BeExactly 'SavedState'
+        $alma.Error | Should Match '; State after savestate: saved\.$'
+        $hub.Action | Should BeExactly 'SaveFailed'
+        $hub.Error | Should Match '; State after savestate: aborted\.$'
+    }
+
+    It 'M13: records a repeated status error once and still reads the state after a failed save' {
+        $env:VM_AUTOSTART_SCENARIO = 'repeated-status-error'
+        $env:VM_AUTOSTART_SAVE_FAIL = 'hub'
+        $env:VM_AUTOSTART_STATE_AFTER_SAVE = 'hub=running'
+        $single = $script:config.Clone(); $single.ManagedVms = @('hub'); $single.StopTimeoutSeconds = 10
+
+        $result = Stop-ManagedVms -Config $single -VBoxManagePath $fakeVBoxManage -DelayAction {}
+
+        $result.Action | Should BeExactly 'SaveFailed'
+        ([regex]::Matches($result.Error, "Fake repeated status failure for 'hub'\.")).Count | Should Be 1
+        $result.Error | Should Match '; State after savestate: running\.$'
     }
 }

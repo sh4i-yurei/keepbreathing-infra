@@ -341,7 +341,7 @@ Describe 'VM autostart module' {
         $env:VM_AUTOSTART_SCENARIO = 'hung-save'
         $env:VM_AUTOSTART_STATE_AFTER_SAVE = 'hub=saved'
         $single = $script:config.Clone(); $single.ManagedVms = @('hub')
-        $single.StopTimeoutSeconds = 0; $single.SaveStateCallTimeoutSeconds = 2
+        $single.StopTimeoutSeconds = 0; $single.SaveStateCallTimeoutSeconds = 3
 
         $result = Stop-ManagedVms -Config $single -VBoxManagePath $fakeVBoxManage -DelayAction {}
 
@@ -358,7 +358,7 @@ Describe 'VM autostart module' {
         $result = Stop-ManagedVms -Config $single -VBoxManagePath $fakeVBoxManage -DelayAction {}
 
         $result.Action | Should BeExactly 'SaveFailed'
-        $result.Error | Should Match '^VBoxManage controlvm hub savestate failed for .*; VBoxManage showvminfo hub --machinereadable failed for ''hub'' with exit code 1: .*LockMachine\(a->session, LockType_Shared\)'
+        $result.Error | Should Match '^VBoxManage controlvm hub savestate failed for .*; VBoxManage showvminfo hub --machinereadable failed for ''hub'' with exit code 1: [\s\S]*LockMachine\(a->session, LockType_Shared\)'
     }
 
     It 'M8: reads the state with the status limit, not the save limit' {

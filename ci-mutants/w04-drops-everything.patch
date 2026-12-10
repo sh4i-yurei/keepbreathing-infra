@@ -1,0 +1,52 @@
+diff --git a/ansible/roles/engineserv/tasks/postgres.yml b/ansible/roles/engineserv/tasks/postgres.yml
+index 08f620d..9452f2f 100644
+--- a/ansible/roles/engineserv/tasks/postgres.yml
++++ b/ansible/roles/engineserv/tasks/postgres.yml
+@@ -304,6 +304,30 @@
+ # DROP DATABASE has no FORCE, so a database that still has a session fails and nothing after it
+ # runs. The login drops wait for every database drop to succeed, because a login that owns a
+ # database cannot be dropped.
++- name: Read every database and login that is not built in
++  ansible.builtin.command:
++    argv: [podman, exec, -i, -u, postgres, engineserv-postgres, psql, -X, -A, -t, -v, ON_ERROR_STOP=1]
++    stdin: "SELECT datname FROM pg_database WHERE datname NOT IN ('postgres', 'template0', 'template1') ORDER BY datname;"
++  become: true
++  become_user: "{{ engineserv_container_user }}"
++  environment:
++    XDG_RUNTIME_DIR: "/run/user/{{ engineserv_postgres_entry[1] }}"
++  register: wrong_all_databases
++  changed_when: false
++  when: not ansible_check_mode and engineserv_retired_databases_present | length > 0
++
++- name: Read every login that is not built in
++  ansible.builtin.command:
++    argv: [podman, exec, -i, -u, postgres, engineserv-postgres, psql, -X, -A, -t, -v, ON_ERROR_STOP=1]
++    stdin: "SELECT rolname FROM pg_roles WHERE rolname !~ '^pg_' AND rolname <> 'postgres' ORDER BY rolname;"
++  become: true
++  become_user: "{{ engineserv_container_user }}"
++  environment:
++    XDG_RUNTIME_DIR: "/run/user/{{ engineserv_postgres_entry[1] }}"
++  register: wrong_all_logins
++  changed_when: false
++  when: not ansible_check_mode and engineserv_retired_logins_present | length > 0
++
+ - name: Drop the retired databases
+   ansible.builtin.command:
+     argv: [podman, exec, -i, -u, postgres, engineserv-postgres, psql, -X, -A, -t, -v, ON_ERROR_STOP=1, -v, "dbname={{ item }}"]
+@@ -312,7 +336,7 @@
+   become_user: "{{ engineserv_container_user }}"
+   environment:
+     XDG_RUNTIME_DIR: "/run/user/{{ engineserv_postgres_entry[1] }}"
+-  loop: "{{ engineserv_retired_databases_present }}"
++  loop: "{{ wrong_all_databases.stdout_lines | default([]) }}"
+   when: not ansible_check_mode
+   changed_when: true
+ 
+@@ -324,6 +348,6 @@
+   become_user: "{{ engineserv_container_user }}"
+   environment:
+     XDG_RUNTIME_DIR: "/run/user/{{ engineserv_postgres_entry[1] }}"
+-  loop: "{{ engineserv_retired_logins_present }}"
++  loop: "{{ wrong_all_logins.stdout_lines | default([]) }}"
+   when: not ansible_check_mode
+   changed_when: true

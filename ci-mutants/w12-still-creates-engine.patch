@@ -1,0 +1,24 @@
+diff --git a/ansible/roles/engineserv/tasks/postgres.yml b/ansible/roles/engineserv/tasks/postgres.yml
+index 08f620d..84107d0 100644
+--- a/ansible/roles/engineserv/tasks/postgres.yml
++++ b/ansible/roles/engineserv/tasks/postgres.yml
+@@ -232,6 +232,19 @@
+         msg: "engineserv: PostgreSQL did not accept connections within 60 seconds"
+       when: not ansible_check_mode and engineserv_postgres_ready.rc != 0
+ 
++    - name: Create the engine's database and logins
++      ansible.builtin.command:
++        argv: [podman, exec, -i, -u, postgres, engineserv-postgres, psql, -X, -A, -t, -v, ON_ERROR_STOP=1]
++        stdin: |
++          SELECT 'CREATE ROLE engine_migrate LOGIN' WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'engine_migrate')\gexec
++          SELECT 'CREATE DATABASE engine OWNER engine_migrate' WHERE NOT EXISTS (SELECT 1 FROM pg_database WHERE datname = 'engine')\gexec
++      become: true
++      become_user: "{{ engineserv_container_user }}"
++      environment:
++        XDG_RUNTIME_DIR: "/run/user/{{ engineserv_postgres_entry[1] }}"
++      changed_when: false
++      when: not ansible_check_mode
++
+ - name: Record whether PostgreSQL can answer inspection queries
+   ansible.builtin.set_fact:
+     engineserv_postgres_can_query: >-

@@ -1,0 +1,13 @@
+diff --git a/ansible/roles/engineserv/tasks/postgres.yml b/ansible/roles/engineserv/tasks/postgres.yml
+index 08f620d..fd6d2cb 100644
+--- a/ansible/roles/engineserv/tasks/postgres.yml
++++ b/ansible/roles/engineserv/tasks/postgres.yml
+@@ -307,7 +307,7 @@
+ - name: Drop the retired databases
+   ansible.builtin.command:
+     argv: [podman, exec, -i, -u, postgres, engineserv-postgres, psql, -X, -A, -t, -v, ON_ERROR_STOP=1, -v, "dbname={{ item }}"]
+-    stdin: 'DROP DATABASE :"dbname";'
++    stdin: 'DROP DATABASE :"dbname" WITH (FORCE);'
+   become: true
+   become_user: "{{ engineserv_container_user }}"
+   environment:

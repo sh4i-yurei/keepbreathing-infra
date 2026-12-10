@@ -1,0 +1,13 @@
+diff --git a/ansible/roles/engineserv/tasks/postgres-verify.yml b/ansible/roles/engineserv/tasks/postgres-verify.yml
+index 48c9a78..8c2620e 100644
+--- a/ansible/roles/engineserv/tasks/postgres-verify.yml
++++ b/ansible/roles/engineserv/tasks/postgres-verify.yml
+@@ -31,7 +31,7 @@
+       changed_when: false
+ 
+     - name: Require the retired databases to be gone
+-      ansible.builtin.fail:
++      ansible.builtin.debug:
+         msg: "engineserv: retired database {{ item.item }} still exists"
+       loop: "{{ engineserv_postgres_verify_retired_databases.results }}"
+       loop_control:

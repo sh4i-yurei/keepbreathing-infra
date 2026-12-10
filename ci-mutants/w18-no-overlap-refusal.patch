@@ -1,0 +1,12 @@
+diff --git a/ansible/playbooks/engineserv.yml b/ansible/playbooks/engineserv.yml
+index 0e3e542..fed84c8 100644
+--- a/ansible/playbooks/engineserv.yml
++++ b/ansible/playbooks/engineserv.yml
+@@ -66,6 +66,7 @@
+           | intersect(engineserv_retired_openbao_approles | default([])) | join(', ') }}
+           is in both engineserv_openbao_approles and engineserv_retired_openbao_approles
+         quiet: true
++      when: false
+ 
+     - name: Keep each EngineServ AppRole's systemd credentials
+       ansible.builtin.include_role:

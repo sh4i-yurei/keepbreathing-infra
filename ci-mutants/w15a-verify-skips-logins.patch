@@ -1,0 +1,13 @@
+diff --git a/ansible/roles/engineserv/tasks/postgres-verify.yml b/ansible/roles/engineserv/tasks/postgres-verify.yml
+index 48c9a78..0ef1320 100644
+--- a/ansible/roles/engineserv/tasks/postgres-verify.yml
++++ b/ansible/roles/engineserv/tasks/postgres-verify.yml
+@@ -51,7 +51,7 @@
+       changed_when: false
+ 
+     - name: Require the retired logins to be gone
+-      ansible.builtin.fail:
++      ansible.builtin.debug:
+         msg: "engineserv: retired login {{ item.item }} still exists"
+       loop: "{{ engineserv_postgres_verify_retired_logins.results }}"
+       loop_control:

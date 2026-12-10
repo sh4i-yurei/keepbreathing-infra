@@ -1,0 +1,129 @@
+# Runs the engine removal's wrong-build table. Each entry applies one deliberately broken change
+# from ci-mutants/ and the driver must fail; the control entry applies nothing and must pass.
+# The setup and driver steps are copied from ci.yml at 89fcd90. Not for merge.
+name: wrong builds
+
+on:
+  pull_request: {}
+
+permissions:
+  contents: read
+
+jobs:
+  engineserv-postgres:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        wrong_build:
+          - control
+          - w01-drop-without-variable
+          - w02a-never-drops
+          - w02b-keeps-logins
+          - w03-logins-first
+          - w04-drops-everything
+          - w05-hardcodes-engine
+          - w06-force
+          - w07-no-reload
+          - w12-still-creates-engine
+          - w13-keeps-hba-line
+          - w14a-no-database-name-check
+          - w14b-login-check-allows-postgres
+          - w15a-verify-skips-logins
+          - w15b-verify-skips-databases
+          - w16-variable-for-logins
+    defaults:
+      run:
+        working-directory: ansible
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - run: pip install -r ../requirements.txt
+      - uses: actions/cache@v6
+        with:
+          path: ~/.ansible/collections
+          key: ${{ runner.os }}-ansible-collections-${{ hashFiles('ansible/collections/requirements.yml') }}
+      - run: ansible-galaxy collection install -r collections/requirements.yml
+      - run: sudo apt-get update && sudo apt-get install -y podman passt libpam-systemd dbus-user-session python3-apt
+      - name: Apply the wrong build
+        shell: bash
+        working-directory: .
+        run: |
+          if [[ ${{ matrix.wrong_build }} != control ]]; then git apply "ci-mutants/${{ matrix.wrong_build }}.patch"; fi
+          git diff --stat
+      - name: Check pasta's --host-lo-to-ns-lo
+        shell: bash
+        run: |
+          help="$(pasta --help 2>&1 || true)"
+          if ! grep -qF -- --host-lo-to-ns-lo <<<"$help"; then
+            echo "ASSERTION FAILED: this runner's pasta lacks --host-lo-to-ns-lo"; exit 1
+          fi
+      - name: EngineServ PostgreSQL integration cases
+        shell: bash
+        run: |
+          if sudo env "PATH=$PATH" "ANSIBLE_COLLECTIONS_PATH=$HOME/.ansible/collections" bash tests/engineserv_postgres/run.sh > /tmp/engineserv-postgres.log 2>&1; then
+            cat /tmp/engineserv-postgres.log
+          else
+            tail -n 80 /tmp/engineserv-postgres.log
+            exit 1
+          fi
+          if [[ $(tail -n 1 /tmp/engineserv-postgres.log) != 'engineserv-postgres driver: all cases passed' ]]; then
+            echo 'ASSERTION FAILED: engineserv-postgres driver success message was not its last line'; exit 1
+          fi
+          if [[ $(grep -c '^PASS ' /tmp/engineserv-postgres.log) != 18 ]]; then
+            echo 'ASSERTION FAILED: engineserv-postgres driver did not pass 18 cases'; exit 1
+          fi
+
+  openbao-client:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        wrong_build:
+          - control
+          - w08-pattern-removal
+          - w09a-removes-nothing
+          - w09b-removes-one
+          - w10-removes-in-check-mode
+          - w11-no-credential-name-check
+    defaults:
+      run:
+        working-directory: ansible
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - run: pip install -r ../requirements.txt
+      - uses: actions/cache@v6
+        with:
+          path: ~/.ansible/collections
+          key: ${{ runner.os }}-ansible-collections-${{ hashFiles('ansible/collections/requirements.yml') }}
+      - run: ansible-galaxy collection install -r collections/requirements.yml
+      - run: sudo apt-get update && sudo apt-get install -y podman passt python3-apt
+      - name: Apply the wrong build
+        shell: bash
+        working-directory: .
+        run: |
+          if [[ ${{ matrix.wrong_build }} != control ]]; then git apply "ci-mutants/${{ matrix.wrong_build }}.patch"; fi
+          git diff --stat
+      - name: openbao_client role integration cases
+        run: |
+          sudo cp -p /etc/environment /tmp/openbao-client-environment-before
+          sudo systemctl show-environment > /tmp/openbao-client-manager-before
+          if sudo env "PATH=$PATH" "ANSIBLE_COLLECTIONS_PATH=$HOME/.ansible/collections" bash tests/openbao_client/run.sh > /tmp/openbao-client-full.log 2>&1; then
+            cat /tmp/openbao-client-full.log
+          else
+            tail -80 /tmp/openbao-client-full.log
+            exit 1
+          fi
+          if test "$(tail -1 /tmp/openbao-client-full.log)" != 'openbao_client driver: all cases passed'; then
+            echo 'ASSERTION FAILED: openbao_client driver success message was not its last line'
+            exit 1
+          fi

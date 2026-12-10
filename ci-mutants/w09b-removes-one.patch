@@ -1,0 +1,13 @@
+diff --git a/ansible/roles/openbao_config/tasks/systemd-credential-absent.yml b/ansible/roles/openbao_config/tasks/systemd-credential-absent.yml
+index 5bf9515..bc95449 100644
+--- a/ansible/roles/openbao_config/tasks/systemd-credential-absent.yml
++++ b/ansible/roles/openbao_config/tasks/systemd-credential-absent.yml
+@@ -17,7 +17,7 @@
+   ansible.builtin.file:
+     path: "{{ item }}"
+     state: absent
+-  loop: "{{ openbao_config_credential_absent_paths }}"
++  loop: "{{ openbao_config_credential_absent_paths[:1] }}"
+ 
+ - name: OpenBao config | Read the credential files after removal
+   ansible.builtin.stat:

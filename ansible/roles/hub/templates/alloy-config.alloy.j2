@@ -6,6 +6,13 @@ loki.relabel "journal" {
     source_labels = ["__journal__systemd_unit"]
     target_label = "unit"
   }
+  // Ansible configuration management decision 72: fold login sessions into one Loki stream.
+  rule {
+    source_labels = ["unit"]
+    regex         = "session-c?[0-9]+\\.scope"
+    target_label  = "unit"
+    replacement   = "session.scope"
+  }
   rule {
     source_labels = ["__journal_syslog_identifier"]
     target_label = "identifier"

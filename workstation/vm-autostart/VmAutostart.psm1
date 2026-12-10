@@ -185,6 +185,36 @@ function Set-TerminalStopResult {
     $true
 }
 
+function New-StartFailureMessage {
+    param(
+        [Parameter(Mandatory = $true)][hashtable] $Config,
+        [Parameter(Mandatory = $true)][hashtable] $FailuresByVm,
+        [string[]] $Pending,
+        [Parameter(Mandatory = $true)][hashtable] $LastErrorsByVm,
+        [switch] $BudgetExpired
+    )
+
+    $details = @($Config.ManagedVms | ForEach-Object {
+            $vmName = $_
+            if ($FailuresByVm.ContainsKey($vmName)) {
+                "$vmName ($($FailuresByVm[$vmName]))"
+            }
+            elseif ($Pending -contains $vmName) {
+                $reason = if ($LastErrorsByVm.ContainsKey($vmName)) {
+                    $LastErrorsByVm[$vmName]
+                }
+                else { 'no startable state' }
+                "$vmName ($reason)"
+            }
+        })
+
+    $prefix = if ($BudgetExpired) {
+        "VBoxManage could not start within $($Config.StartTimeoutSeconds) seconds"
+    }
+    else { 'VBoxManage could not start' }
+    "${prefix}: $($details -join '; ')."
+}
+
 function Stop-ManagedVms {
     [CmdletBinding()]
     param(
@@ -371,6 +401,9 @@ function Start-ManagedVms {
     $attempts = @{}
     $actions = @{}
     $statesBefore = @{}
+    $failuresByVm = @{}
+    $lastErrorsByVm = @{}
+    $retryableStartErrors = @('already locked by a session', 'Nonexistent host networking interface')
     $stopwatch = [Diagnostics.Stopwatch]::StartNew()
     $scheduledElapsedSeconds = 0.0
 
@@ -378,7 +411,8 @@ function Start-ManagedVms {
         $elapsedSeconds = Get-BudgetElapsedSeconds -Stopwatch $stopwatch -ScheduledElapsedSeconds $scheduledElapsedSeconds
         $remainingSeconds = $Config.StartTimeoutSeconds - $elapsedSeconds
         if ($remainingSeconds -le 0) {
-            throw "VBoxManage could not start within $($Config.StartTimeoutSeconds) seconds: $($pending -join ', ')."
+            throw (New-StartFailureMessage -Config $Config -FailuresByVm $failuresByVm `
+                -Pending $pending -LastErrorsByVm $lastErrorsByVm -BudgetExpired)
         }
 
         $queryTimeout = [Math]::Min($Config.StatusCallTimeoutSeconds, $remainingSeconds)
@@ -386,7 +420,8 @@ function Start-ManagedVms {
         $elapsedSeconds = Get-BudgetElapsedSeconds -Stopwatch $stopwatch -ScheduledElapsedSeconds $scheduledElapsedSeconds
         $remainingSeconds = $Config.StartTimeoutSeconds - $elapsedSeconds
         if ($remainingSeconds -le 0) {
-            throw "VBoxManage could not start within $($Config.StartTimeoutSeconds) seconds: $($pending -join ', ')."
+            throw (New-StartFailureMessage -Config $Config -FailuresByVm $failuresByVm `
+                -Pending $pending -LastErrorsByVm $lastErrorsByVm -BudgetExpired)
         }
         $nextPending = New-Object System.Collections.Generic.List[string]
         $vmsToStart = New-Object System.Collections.Generic.List[string]
@@ -425,12 +460,25 @@ function Start-ManagedVms {
                     $actions[$result.VmName] = 'Started'
                     continue
                 }
+                $failure = $null
+                try { Assert-VBoxManageSucceeded -Result $result }
+                catch { $failure = $_.Exception.Message }
                 $combinedOutput = "$($result.StandardOutput)`n$($result.StandardError)"
-                if (-not $result.TimedOut -and $combinedOutput -match 'already locked by a session') {
+                $retryable = $false
+                if (-not $result.TimedOut) {
+                    foreach ($errorText in $retryableStartErrors) {
+                        if ($combinedOutput -match [regex]::Escape($errorText)) {
+                            $retryable = $true
+                            break
+                        }
+                    }
+                }
+                if ($retryable) {
+                    $lastErrorsByVm[$result.VmName] = $failure
                     $nextPending.Add($result.VmName)
                     continue
                 }
-                Assert-VBoxManageSucceeded -Result $result
+                $failuresByVm[$result.VmName] = $failure
             }
         }
 
@@ -439,12 +487,18 @@ function Start-ManagedVms {
         $elapsedSeconds = Get-BudgetElapsedSeconds -Stopwatch $stopwatch -ScheduledElapsedSeconds $scheduledElapsedSeconds
         $delaySeconds = [Math]::Min($Config.RetryIntervalSeconds, $Config.StartTimeoutSeconds - $elapsedSeconds)
         if ($delaySeconds -le 0) {
-            throw "VBoxManage could not start within $($Config.StartTimeoutSeconds) seconds: $($pending -join ', ')."
+            throw (New-StartFailureMessage -Config $Config -FailuresByVm $failuresByVm `
+                -Pending $pending -LastErrorsByVm $lastErrorsByVm -BudgetExpired)
         }
         & $DelayAction $delaySeconds
         $scheduledElapsedSeconds += $delaySeconds
     }
     $stopwatch.Stop()
+
+    if ($failuresByVm.Count -gt 0) {
+        throw (New-StartFailureMessage -Config $Config -FailuresByVm $failuresByVm `
+            -Pending @() -LastErrorsByVm $lastErrorsByVm)
+    }
 
     @($Config.ManagedVms | ForEach-Object {
             [pscustomobject]@{

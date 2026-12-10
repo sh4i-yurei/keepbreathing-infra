@@ -166,6 +166,119 @@ Describe 'VM autostart module' {
         $result.Attempts | Should Be 3
     }
 
+    It 'retries an unready bridged adapter every five seconds until it starts' {
+        $env:VM_AUTOSTART_SCENARIO = 'start-adapter-unready'
+        $single = $script:config.Clone(); $single.ManagedVms = @('hub')
+        $delays = New-Object System.Collections.Generic.List[double]
+        $delayAction = { param($Seconds) $delays.Add($Seconds) }.GetNewClosure()
+
+        $result = Start-ManagedVms -Config $single -VBoxManagePath $fakeVBoxManage -DelayAction $delayAction
+
+        $log = @(Get-Content -LiteralPath (Join-Path $script:fakeRoot 'hub.log'))
+        @($log | Where-Object { $_ -eq 'startvm hub --type headless' }).Count | Should Be 3
+        @($delays).Count | Should Be 2
+        (($delays | Measure-Object -Sum).Sum) | Should Be 10
+        $result.Action | Should Be 'Started'
+        $result.Attempts | Should Be 3
+    }
+
+    It 'keeps retrying another VM after one permanent start failure' {
+        $env:VM_AUTOSTART_SCENARIO = 'start-one-permanent'
+        $single = $script:config.Clone(); $single.ManagedVms = @('hub', 'VaultServ')
+        $message = $null
+
+        try { Start-ManagedVms -Config $single -VBoxManagePath $fakeVBoxManage -DelayAction {} | Out-Null }
+        catch { $message = $_.Exception.Message }
+
+        $hubLog = @(Get-Content -LiteralPath (Join-Path $script:fakeRoot 'hub.log'))
+        $vaultLog = @(Get-Content -LiteralPath (Join-Path $script:fakeRoot 'VaultServ.log'))
+        @($hubLog | Where-Object { $_ -eq 'startvm hub --type headless' }).Count | Should Be 1
+        @($vaultLog | Where-Object { $_ -eq 'startvm VaultServ --type headless' }).Count | Should Be 3
+        (Test-Path -LiteralPath (Join-Path $script:fakeRoot 'VaultServ.started')) | Should Be $true
+        $message | Should Match 'hub.*Fake permanent failure for ''hub'''
+        $message | Should Not Match 'VaultServ'
+    }
+
+    It 'reports both permanent start failures' {
+        $env:VM_AUTOSTART_SCENARIO = 'start-two-permanent'
+        $single = $script:config.Clone(); $single.ManagedVms = @('hub', 'AlmaServ')
+        $message = $null
+
+        try { Start-ManagedVms -Config $single -VBoxManagePath $fakeVBoxManage -DelayAction {} | Out-Null }
+        catch { $message = $_.Exception.Message }
+
+        $message | Should Match 'hub.*Fake permanent failure for ''hub'''
+        $message | Should Match 'AlmaServ.*Fake permanent failure for ''AlmaServ'''
+    }
+
+    It 'fails immediately after one permanent start failure' {
+        $env:VM_AUTOSTART_SCENARIO = 'start-permanent'
+        $single = $script:config.Clone(); $single.ManagedVms = @('hub')
+        $delays = New-Object System.Collections.Generic.List[double]
+        $delayAction = { param($Seconds) $delays.Add($Seconds) }.GetNewClosure()
+        $message = $null
+
+        try { Start-ManagedVms -Config $single -VBoxManagePath $fakeVBoxManage -DelayAction $delayAction | Out-Null }
+        catch { $message = $_.Exception.Message }
+
+        $log = @(Get-Content -LiteralPath (Join-Path $script:fakeRoot 'hub.log'))
+        @($log | Where-Object { $_ -eq 'startvm hub --type headless' }).Count | Should Be 1
+        @($delays).Count | Should Be 0
+        $message | Should Match 'Fake permanent failure for ''hub'''
+    }
+
+    It 'reports the last adapter error at the start budget' {
+        $env:VM_AUTOSTART_SCENARIO = 'start-adapter-stuck'
+        $single = $script:config.Clone(); $single.ManagedVms = @('hub'); $single.StartTimeoutSeconds = 10
+        $delays = New-Object System.Collections.Generic.List[double]
+        $delayAction = { param($Seconds) $delays.Add($Seconds) }.GetNewClosure()
+        $message = $null
+
+        try { Start-ManagedVms -Config $single -VBoxManagePath $fakeVBoxManage -DelayAction $delayAction | Out-Null }
+        catch { $message = $_.Exception.Message }
+
+        $log = @(Get-Content -LiteralPath (Join-Path $script:fakeRoot 'hub.log'))
+        @($log | Where-Object { $_ -eq 'startvm hub --type headless' }).Count | Should Be 2
+        @($delays).Count | Should Be 2
+        (($delays | Measure-Object -Sum).Sum) | Should Be 10
+        $message | Should Match 'VBoxManage could not start within 10 seconds: hub'
+        $message | Should Match 'Nonexistent host networking interface'
+    }
+
+    It 'ships a five-minute start budget and a five-second retry interval' {
+        $script:config.StartTimeoutSeconds | Should Be 300
+        $script:config.RetryIntervalSeconds | Should Be 5
+    }
+
+    It 'continues starting another VM after one start call times out' {
+        $env:VM_AUTOSTART_SCENARIO = 'hung-start'
+        $single = $script:config.Clone(); $single.ManagedVms = @('hub', 'AlmaServ')
+        $single.StartCallTimeoutSeconds = 0.2
+        $message = $null
+
+        try { Start-ManagedVms -Config $single -VBoxManagePath $fakeVBoxManage -DelayAction {} | Out-Null }
+        catch { $message = $_.Exception.Message }
+
+        $hubLog = @(Get-Content -LiteralPath (Join-Path $script:fakeRoot 'hub.log'))
+        @($hubLog | Where-Object { $_ -eq 'startvm hub --type headless' }).Count | Should Be 1
+        (Test-Path -LiteralPath (Join-Path $script:fakeRoot 'AlmaServ.started')) | Should Be $true
+        $message | Should Match 'VBoxManage could not start: hub'
+        $message | Should Match 'hub.*timed out'
+    }
+
+    It 'reports a permanent failure and an adapter that never becomes ready together' {
+        $env:VM_AUTOSTART_SCENARIO = 'start-mixed'
+        $single = $script:config.Clone(); $single.ManagedVms = @('hub', 'VaultServ')
+        $single.StartTimeoutSeconds = 10
+        $message = $null
+
+        try { Start-ManagedVms -Config $single -VBoxManagePath $fakeVBoxManage -DelayAction {} | Out-Null }
+        catch { $message = $_.Exception.Message }
+
+        $message | Should Match 'hub.*Fake permanent failure for ''hub'''
+        $message | Should Match 'VaultServ.*Nonexistent host networking interface'
+    }
+
     It 'treats a timed-out status check as still running and falls through to save' {
         $env:VM_AUTOSTART_SCENARIO = 'hung-status'
         $single = $script:config.Clone(); $single.ManagedVms = @('hub')

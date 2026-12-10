@@ -370,6 +370,7 @@ function Start-ManagedVms {
     $pending = @($Config.ManagedVms)
     $attempts = @{}
     $actions = @{}
+    $statesBefore = @{}
     $stopwatch = [Diagnostics.Stopwatch]::StartNew()
     $scheduledElapsedSeconds = 0.0
 
@@ -390,6 +391,9 @@ function Start-ManagedVms {
         $nextPending = New-Object System.Collections.Generic.List[string]
         $vmsToStart = New-Object System.Collections.Generic.List[string]
         foreach ($stateResult in $stateResults) {
+            if (-not $statesBefore.ContainsKey($stateResult.VmName)) {
+                $statesBefore[$stateResult.VmName] = if ($stateResult.State) { [string] $stateResult.State } else { $null }
+            }
             switch ($stateResult.State) {
                 'running' {
                     $actions[$stateResult.VmName] = 'AlreadyRunning'
@@ -443,7 +447,12 @@ function Start-ManagedVms {
     $stopwatch.Stop()
 
     @($Config.ManagedVms | ForEach-Object {
-            [pscustomobject]@{ VmName = $_; Action = $actions[$_]; Attempts = $attempts[$_] }
+            [pscustomobject]@{
+                VmName      = $_
+                Action      = $actions[$_]
+                Attempts    = $attempts[$_]
+                StateBefore = $statesBefore[$_]
+            }
         })
 }
 

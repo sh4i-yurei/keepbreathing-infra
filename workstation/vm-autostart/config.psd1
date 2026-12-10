@@ -8,4 +8,7 @@
     ControlCallTimeoutSeconds   = 30
     StartCallTimeoutSeconds     = 30
     SaveStateCallTimeoutSeconds = 600
+    NtfyBaseUrl                 = 'https://ntfy.tail4cf2f3.ts.net'
+    PushRetryIntervalSeconds    = 15
+    PushTimeoutSeconds          = 900
 }

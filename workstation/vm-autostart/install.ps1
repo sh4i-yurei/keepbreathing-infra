@@ -12,7 +12,9 @@ param(
     [scriptblock] $RegisterServiceAction,
     [scriptblock] $StopServiceAction,
     [scriptblock] $EnsureServiceStartedAction,
-    [scriptblock] $EnsureInstallTreeAction
+    [scriptblock] $EnsureInstallTreeAction,
+    [switch] $NtfyTokenFromStdin,
+    [scriptblock] $ReadTokenAction
 )
 
 $ErrorActionPreference = 'Stop'
@@ -314,6 +316,7 @@ function Protect-InstallTree {
         [Parameter(Mandatory = $true)][string] $Root,
         [Parameter(Mandatory = $true)][string] $LogDirectory,
         [Parameter(Mandatory = $true)][string[]] $FileNames,
+        [string] $PendingDirectory,
         [scriptblock] $PathExistsAction,
         [scriptblock] $ValidatePathAction,
         [scriptblock] $CreateDirectoryAction,
@@ -330,7 +333,9 @@ function Protect-InstallTree {
     }
 
     $changed = New-Object System.Collections.Generic.List[string]
-    foreach ($directory in @($Root, $LogDirectory)) {
+    $directories = @($Root, $LogDirectory)
+    if ($PendingDirectory) { $directories += $PendingDirectory }
+    foreach ($directory in $directories) {
         & $ValidatePathAction $directory
         if (-not (& $PathExistsAction $directory)) {
             & $CreateDirectoryAction $directory
@@ -339,6 +344,9 @@ function Protect-InstallTree {
     }
     if (& $SecurePathAction $Root $false) { $changed.Add("ACL $Root") }
     if (& $SecurePathAction $LogDirectory $true) { $changed.Add("ACL $LogDirectory") }
+    if ($PendingDirectory -and (& $SecurePathAction $PendingDirectory $true)) {
+        $changed.Add("ACL $PendingDirectory")
+    }
     foreach ($fileName in $FileNames) {
         $path = Join-Path $Root $fileName
         & $ValidatePathAction $path
@@ -413,18 +421,30 @@ if (-not $EnsureServiceStartedAction) {
 }
 if (-not $EnsureInstallTreeAction) {
     $EnsureInstallTreeAction = {
-        param($Root, $LogDirectory, $FileNames)
-        Protect-InstallTree -Root $Root -LogDirectory $LogDirectory -FileNames $FileNames
+        param($Root, $LogDirectory, $FileNames, $PendingDirectory)
+        Protect-InstallTree -Root $Root -LogDirectory $LogDirectory -FileNames $FileNames `
+            -PendingDirectory $PendingDirectory
     }
 }
+if (-not $ReadTokenAction) { $ReadTokenAction = { [Console]::In.ReadToEnd() } }
 
 if (-not (& $AdministratorCheck)) { throw 'Run install.ps1 from an elevated Windows PowerShell session.' }
 
+$ntfyToken = $null
+if ($NtfyTokenFromStdin) {
+    $ntfyToken = ([string] (& $ReadTokenAction)).Trim()
+    if ($ntfyToken.Length -eq 0 -or $ntfyToken -match '\s') {
+        throw 'The ntfy token read from standard input is empty or has whitespace in it.'
+    }
+}
+
 $changes = New-Object System.Collections.Generic.List[string]
 $logDirectory = Join-Path $DestinationRoot 'logs'
+$pendingDirectory = Join-Path $DestinationRoot 'pending-pushes'
+$ntfyTokenPath = Join-Path $DestinationRoot 'ntfy-token'
 $serviceSpec = New-ServiceSpec
-$protectedFiles = @($sourceFiles) + @($serviceExecutableName, $serviceSourceHashName)
-@(& $EnsureInstallTreeAction $DestinationRoot $logDirectory $protectedFiles) | ForEach-Object {
+$protectedFiles = @($sourceFiles) + @($serviceExecutableName, $serviceSourceHashName, 'ntfy-token')
+@(& $EnsureInstallTreeAction $DestinationRoot $logDirectory $protectedFiles $pendingDirectory) | ForEach-Object {
     $changes.Add([string] $_)
 }
 foreach ($fileName in $sourceFiles) {
@@ -434,6 +454,12 @@ foreach ($fileName in $sourceFiles) {
         Copy-Item -LiteralPath $source -Destination $destination -Force
         $changes.Add("file $fileName")
     }
+}
+if ($null -ne $ntfyToken) {
+    $ntfyTokenTemporaryPath = "$ntfyTokenPath.tmp"
+    [IO.File]::WriteAllText($ntfyTokenTemporaryPath, $ntfyToken, (New-Object Text.UTF8Encoding($false)))
+    Move-Item -LiteralPath $ntfyTokenTemporaryPath -Destination $ntfyTokenPath -Force
+    $changes.Add('ntfy token')
 }
 $serviceSourcePath = Join-Path $DestinationRoot 'VmAutostopService.cs'
 $serviceExecutablePath = Join-Path $DestinationRoot $serviceExecutableName
@@ -471,7 +497,7 @@ if ($serviceSourceHash -ne $installedSourceHash -or
         }
     }
 }
-@(& $EnsureInstallTreeAction $DestinationRoot $logDirectory $protectedFiles) | ForEach-Object {
+@(& $EnsureInstallTreeAction $DestinationRoot $logDirectory $protectedFiles $pendingDirectory) | ForEach-Object {
     if (-not $changes.Contains([string] $_)) { $changes.Add([string] $_) }
 }
 

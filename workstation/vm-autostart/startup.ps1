@@ -47,7 +47,7 @@ function Get-PushLines {
     param([object[]] $StartResults)
 
     $unreadable = [long]::MaxValue
-    $records = New-Object System.Collections.Generic.List[object]
+    $records = @()
     $files = @()
     if (Test-Path -LiteralPath $PendingDirectory -PathType Container) {
         $files = @(Get-ChildItem -LiteralPath $PendingDirectory -File -Force |
@@ -64,42 +64,42 @@ function Get-PushLines {
                     [Globalization.DateTimeStyles]::RoundtripKind).ToUniversalTime()
             }
             if ($null -eq $parsed.Vms) { throw 'The record has no Vms.' }
-            $records.Add([pscustomobject]@{
+            $records += [pscustomobject]@{
                     File       = $file
                     Key        = $stoppedAt.Ticks
                     StoppedAt  = $stoppedAt.ToString('o', $invariant)
                     Vms        = @($parsed.Vms)
                     ParseError = $null
-                })
+                }
         }
         catch {
-            $records.Add([pscustomobject]@{
+            $records += [pscustomobject]@{
                     File       = $file
                     Key        = $unreadable
                     StoppedAt  = $null
                     Vms        = @()
                     ParseError = $_.Exception.Message
-                })
+                }
         }
     }
 
-    $lines = New-Object System.Collections.Generic.List[object]
+    $lines = @()
     $namedAborted = @{}
     foreach ($record in @($records | Sort-Object -Property Key, @{ Expression = { $_.File.Name } })) {
         if ($null -ne $record.ParseError) {
-            $lines.Add([pscustomobject]@{
+            $lines += [pscustomobject]@{
                     Text  = "Unreadable stop record $($record.File.Name): $($record.ParseError)"
                     Saved = $false
-                })
+                }
             continue
         }
         foreach ($vm in $record.Vms) {
             if ($vm.Action -eq 'AbortedAtStartup') {
                 $namedAborted[[string] $vm.VmName] = $true
-                $lines.Add([pscustomobject]@{
+                $lines += [pscustomobject]@{
                         Text  = "$($vm.VmName): found aborted at startup; the last stop did not save or power it off."
                         Saved = $false
-                    })
+                    }
                 continue
             }
             if ($vm.Action -eq 'AlreadyAborted') { $namedAborted[[string] $vm.VmName] = $true }
@@ -109,24 +109,24 @@ function Get-PushLines {
             else { [string] $vm.ElapsedSeconds }
             $text = "$($vm.VmName): $($vm.Action) after $elapsed seconds when Windows stopped at $($record.StoppedAt)."
             if ($vm.Error) { $text += " Detail: $($vm.Error)" }
-            $lines.Add([pscustomobject]@{
+            $lines += [pscustomobject]@{
                     Text  = $text
                     Saved = ($vm.Action -in @('SavedState', 'AlreadySaved'))
-                })
+                }
         }
     }
 
-    $abortedAtStartup = New-Object System.Collections.Generic.List[string]
+    $abortedAtStartup = @()
     foreach ($startResult in $StartResults) {
         if ($null -eq $startResult -or -not $startResult.PSObject.Properties['StateBefore']) { continue }
         $vmName = [string] $startResult.VmName
         if ($startResult.StateBefore -eq 'aborted' -and -not $namedAborted.ContainsKey($vmName)) {
             $namedAborted[$vmName] = $true
-            $abortedAtStartup.Add($vmName)
-            $lines.Add([pscustomobject]@{
+            $abortedAtStartup += $vmName
+            $lines += [pscustomobject]@{
                     Text  = "${vmName}: found aborted at startup; the last stop did not save or power it off."
                     Saved = $false
-                })
+                }
         }
     }
 

@@ -547,7 +547,7 @@ Describe 'VM autostart entry scripts' {
         @(Get-PendingFiles -Directory $pending).Count | Should Be 0
     }
 
-    It 'P11: sends nothing and keeps the record when the token file is missing, empty or blank' {
+    It 'P11: sends nothing and keeps the record when the token file is missing or blank' {
         $cases = @(
             @{ Name = 'missing'; Content = $null }
             @{ Name = 'blank'; Content = "  `r`n" }

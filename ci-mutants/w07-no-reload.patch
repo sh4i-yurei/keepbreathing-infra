@@ -1,0 +1,22 @@
+diff --git a/ansible/roles/engineserv/tasks/postgres.yml b/ansible/roles/engineserv/tasks/postgres.yml
+index 08f620d..7be6563 100644
+--- a/ansible/roles/engineserv/tasks/postgres.yml
++++ b/ansible/roles/engineserv/tasks/postgres.yml
+@@ -199,7 +199,7 @@
+       ansible.builtin.debug:
+         msg: Would restart engineserv-pod.service
+       changed_when: true
+-      when: ansible_check_mode and engineserv_pod_was_active and (engineserv_postgres_quadlet_write.changed or engineserv_postgres_hba_write.changed)
++      when: ansible_check_mode and engineserv_pod_was_active and engineserv_postgres_quadlet_write.changed
+ 
+     - name: Start or restart PostgreSQL's pod
+       ansible.builtin.systemd_service:
+@@ -210,7 +210,7 @@
+       become_user: "{{ engineserv_container_user }}"
+       environment:
+         XDG_RUNTIME_DIR: "/run/user/{{ engineserv_postgres_entry[1] }}"
+-      when: not ansible_check_mode and (not engineserv_pod_was_active or engineserv_postgres_quadlet_write.changed or engineserv_postgres_hba_write.changed)
++      when: not ansible_check_mode and (not engineserv_pod_was_active or engineserv_postgres_quadlet_write.changed)
+ 
+     - name: Wait for PostgreSQL to accept connections inside its pod
+       ansible.builtin.command:

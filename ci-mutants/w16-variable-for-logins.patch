@@ -1,0 +1,32 @@
+diff --git a/ansible/roles/engineserv/tasks/postgres.yml b/ansible/roles/engineserv/tasks/postgres.yml
+index 08f620d..3a8a45e 100644
+--- a/ansible/roles/engineserv/tasks/postgres.yml
++++ b/ansible/roles/engineserv/tasks/postgres.yml
+@@ -259,13 +259,6 @@
+          | selectattr('stdout', 'defined') | rejectattr('stdout', 'equalto', '')
+          | map(attribute='item') | list }}
+ 
+-- name: Refuse to leave retired databases without permission to drop them
+-  ansible.builtin.fail:
+-    msg: >-
+-      engineserv: retired databases still exist: {{ engineserv_retired_databases_present | join(', ') }};
+-      take the final dump first, then rerun with -e engineserv_drop_retired_databases=true
+-  when: engineserv_retired_databases_present | length > 0 and not (engineserv_drop_retired_databases | bool)
+-
+ - name: Read which retired logins exist
+   ansible.builtin.command:
+     argv: [podman, exec, -i, -u, postgres, engineserv-postgres, psql, -X, -A, -t, -v, ON_ERROR_STOP=1, -v, "rolename={{ item }}"]
+@@ -287,6 +280,13 @@
+          | selectattr('stdout', 'defined') | rejectattr('stdout', 'equalto', '')
+          | map(attribute='item') | list }}
+ 
++- name: Refuse to leave retired databases without permission to drop them
++  ansible.builtin.fail:
++    msg: >-
++      engineserv: retired databases still exist: {{ engineserv_retired_databases_present | join(', ') }};
++      take the final dump first, then rerun with -e engineserv_drop_retired_databases=true
++  when: (engineserv_retired_databases_present + engineserv_retired_logins_present) | length > 0 and not (engineserv_drop_retired_databases | bool)
++
+ - name: Predict dropping the retired databases
+   ansible.builtin.debug:
+     msg: "Would drop database {{ item }}"

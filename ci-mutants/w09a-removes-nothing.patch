@@ -1,0 +1,17 @@
+diff --git a/ansible/roles/openbao_config/tasks/systemd-credential-absent.yml b/ansible/roles/openbao_config/tasks/systemd-credential-absent.yml
+index 5bf9515..9a4ce09 100644
+--- a/ansible/roles/openbao_config/tasks/systemd-credential-absent.yml
++++ b/ansible/roles/openbao_config/tasks/systemd-credential-absent.yml
+@@ -13,12 +13,6 @@
+ 
+ # Exactly these two files go, never a pattern, so a name that is a prefix of another keeps the
+ # other's credentials. No OpenBao call is made: the AppRole's own removal is the hub's job.
+-- name: OpenBao config | Remove the credential files
+-  ansible.builtin.file:
+-    path: "{{ item }}"
+-    state: absent
+-  loop: "{{ openbao_config_credential_absent_paths }}"
+-
+ - name: OpenBao config | Read the credential files after removal
+   ansible.builtin.stat:
+     path: "{{ item }}"

@@ -1,0 +1,22 @@
+diff --git a/ansible/roles/engineserv/tasks/postgres.yml b/ansible/roles/engineserv/tasks/postgres.yml
+index 08f620d..882f678 100644
+--- a/ansible/roles/engineserv/tasks/postgres.yml
++++ b/ansible/roles/engineserv/tasks/postgres.yml
+@@ -246,7 +246,7 @@
+   become_user: "{{ engineserv_container_user }}"
+   environment:
+     XDG_RUNTIME_DIR: "/run/user/{{ engineserv_postgres_entry[1] }}"
+-  loop: "{{ engineserv_retired_databases }}"
++  loop: [engine]
+   register: engineserv_retired_database_reads
+   check_mode: false
+   changed_when: false
+@@ -274,7 +274,7 @@
+   become_user: "{{ engineserv_container_user }}"
+   environment:
+     XDG_RUNTIME_DIR: "/run/user/{{ engineserv_postgres_entry[1] }}"
+-  loop: "{{ engineserv_retired_logins }}"
++  loop: [engine_migrate, engine_runtime, engine_inbox, engine_backup]
+   register: engineserv_retired_login_reads
+   check_mode: false
+   changed_when: false

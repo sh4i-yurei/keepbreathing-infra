@@ -1,0 +1,31 @@
+diff --git a/ansible/roles/engineserv/tasks/postgres.yml b/ansible/roles/engineserv/tasks/postgres.yml
+index 08f620d..ec021b6 100644
+--- a/ansible/roles/engineserv/tasks/postgres.yml
++++ b/ansible/roles/engineserv/tasks/postgres.yml
+@@ -304,26 +304,3 @@
+ # DROP DATABASE has no FORCE, so a database that still has a session fails and nothing after it
+ # runs. The login drops wait for every database drop to succeed, because a login that owns a
+ # database cannot be dropped.
+-- name: Drop the retired databases
+-  ansible.builtin.command:
+-    argv: [podman, exec, -i, -u, postgres, engineserv-postgres, psql, -X, -A, -t, -v, ON_ERROR_STOP=1, -v, "dbname={{ item }}"]
+-    stdin: 'DROP DATABASE :"dbname";'
+-  become: true
+-  become_user: "{{ engineserv_container_user }}"
+-  environment:
+-    XDG_RUNTIME_DIR: "/run/user/{{ engineserv_postgres_entry[1] }}"
+-  loop: "{{ engineserv_retired_databases_present }}"
+-  when: not ansible_check_mode
+-  changed_when: true
+-
+-- name: Drop the retired logins
+-  ansible.builtin.command:
+-    argv: [podman, exec, -i, -u, postgres, engineserv-postgres, psql, -X, -A, -t, -v, ON_ERROR_STOP=1, -v, "rolename={{ item }}"]
+-    stdin: 'DROP ROLE :"rolename";'
+-  become: true
+-  become_user: "{{ engineserv_container_user }}"
+-  environment:
+-    XDG_RUNTIME_DIR: "/run/user/{{ engineserv_postgres_entry[1] }}"
+-  loop: "{{ engineserv_retired_logins_present }}"
+-  when: not ansible_check_mode
+-  changed_when: true

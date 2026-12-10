@@ -1,0 +1,10 @@
+diff --git a/ansible/roles/engineserv/tasks/inputs.yml b/ansible/roles/engineserv/tasks/inputs.yml
+index 22394c3..9a998e8 100644
+--- a/ansible/roles/engineserv/tasks/inputs.yml
++++ b/ansible/roles/engineserv/tasks/inputs.yml
+@@ -24,5 +24,4 @@
+     msg: "engineserv: retired login {{ item }} is not allowed; use a lower-case name other than postgres, template0 or template1"
+   when: >-
+     item is not string or item is not match('^[a-z_][a-z0-9_]*\Z')
+-    or item in ['postgres', 'template0', 'template1']
+   loop: "{{ engineserv_retired_logins | default([]) }}"

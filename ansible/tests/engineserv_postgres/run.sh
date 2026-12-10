@@ -89,13 +89,22 @@ psql_tcp() {
     --volume "$pass_dir:/pass:ro,Z" --env "PGPASSFILE=/pass/$password_file" \
     "$image" psql -X -A -t -w -h 127.0.0.1 -p 5432 -U "$account" -d "$database" -c 'select 1'
 }
+# Show the end of the log when the expected text is missing, so a CI failure says what was printed.
+missing_failure() {
+  local log=$1 expected=$2
+  printf 'missing failure: %s\n--- last 40 lines of %s ---\n' "$expected" "$log" >&2
+  if [[ -f $log ]]; then tail -n 40 -- "$log" >&2; else printf '(no such file)\n' >&2; fi
+  fail "missing failure: $expected"
+}
+# Ansible prints a task's stderr as JSON, so a double quote in it appears as \" in the log;
+# expected text that spans a quote is matched without the quote.
 expect_failure() {
   local log=$1 expected=$2
-  if [[ ! -f $log ]] || ! grep -Fq -- "$expected" "$log"; then fail "missing failure: $expected"; fi
+  if [[ ! -f $log ]] || ! grep -Fq -- "$expected" "$log"; then missing_failure "$log" "$expected"; fi
 }
 expect_full_failure() {
   local log=$1 expected=$2
-  if [[ ! -f $log ]] || ! grep -Fxq -- "$expected" "$log"; then fail "missing failure: $expected"; fi
+  if [[ ! -f $log ]] || ! grep -Fxq -- "$expected" "$log"; then missing_failure "$log" "$expected"; fi
 }
 expect_recap() {
   grep -Eq "localhost[[:space:]]+:.*$2" "$1" || fail "$3"
@@ -271,7 +280,7 @@ for _ in $(seq 1 30); do
 done
 [[ $(sql "SELECT count(*) FROM pg_stat_activity WHERE datname = 'engine' AND query LIKE '%pg_sleep%';") == 1 ]] || fail 'the held connection did not start'
 if play role "$work/held-refused.log" pgtest -e "$retired_engine" -e "$drop_databases"; then fail 'a database with a held connection was dropped'; fi
-expect_failure "$work/held-refused.log" 'database "engine" is being accessed by other users'
+expect_failure "$work/held-refused.log" 'is being accessed by other users'
 sql "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = 'engine' AND query LIKE '%pg_sleep%';" >"$work/held-end.log"
 wait "$held_pid" || true
 held_pid=

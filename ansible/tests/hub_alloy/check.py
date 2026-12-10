@@ -161,9 +161,6 @@ def run_alloy(scratch, config, journal):
         for line in DEFAULTS.read_text().splitlines()
         if line.startswith("hub_alloy_image: ")
     )
-    storage = scratch / "storage"
-    storage.mkdir()
-    storage.chmod(0o777)
     command = runtime + [
         "run",
         "--rm",
@@ -171,8 +168,6 @@ def run_alloy(scratch, config, journal):
         f"{config}:/etc/alloy/config.alloy:ro,Z",
         "-v",
         f"{journal}:/var/log/journal:ro,Z",
-        "-v",
-        f"{storage}:/tmp/alloy:Z",
         image,
         "run",
         "--disable-reporting",

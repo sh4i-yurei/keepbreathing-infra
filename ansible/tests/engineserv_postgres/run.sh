@@ -334,11 +334,18 @@ login_exists postgres || fail 'login postgres is gone'
 expect_decoy 'bad names'
 printf 'PASS 30 unsafe retired names refused before any change\n'
 
-# C11: a retired login that exists makes the verify play fail, naming it.
+# C11: a retired login that exists makes the verify play fail, naming it. Then, with that login
+# dropped, a retired database that exists does the same, so each check is shown to fail on its own.
 sql 'CREATE ROLE engine_runtime LOGIN;' >"$work/stray-login.log"
 if play postgres-verify "$work/verify-stray.log" pgtest -e "$retired_engine"; then fail 'verify accepted a retired login'; fi
 expect_failure "$work/verify-stray.log" 'engineserv: retired login engine_runtime still exists'
-printf 'PASS 31 verify refuses a retired login\n'
+sql 'DROP ROLE engine_runtime;' >"$work/stray-login-drop.log"
+sql 'CREATE DATABASE engine;' >"$work/stray-database.log"
+if play postgres-verify "$work/verify-stray-database.log" pgtest -e "$retired_engine"; then fail 'verify accepted a retired database'; fi
+expect_failure "$work/verify-stray-database.log" 'engineserv: retired database engine still exists'
+sql 'DROP DATABASE engine;' >"$work/stray-database-drop.log"
+database_exists engine && fail 'the stray database engine survived its drop'
+printf 'PASS 31 verify refuses a retired login and a retired database\n'
 
 # C12: old logins without the database are dropped with no variable.
 sql 'CREATE ROLE engine_migrate LOGIN; CREATE ROLE engine_inbox LOGIN; CREATE ROLE engine_backup LOGIN;' >"$work/old-logins.log"

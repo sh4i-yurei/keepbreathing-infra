@@ -192,3 +192,22 @@ groups:
             The {{ $labels.stage }} stage for {{ $labels.target }} on {{ $labels.instance }} last
             succeeded {{ humanizeDuration $value }} ago, longer than its limit allows. Check its
             timer and its last run on {{ $labels.instance }}.
+
+  # Every machine's clock is compared with the hub's own: Prometheus stamps each sample with the
+  # hub's time, and node_time_seconds is the machine's. The mixin's NodeClockSkewDetected reads
+  # node_timex_offset_seconds, which is always 0 under chrony, so this replaces it (EngineServ
+  # decision 18).
+  - name: clock
+    rules:
+      - alert: HostClockDrift
+        expr: abs(node_time_seconds{job="node"} - timestamp(node_time_seconds{job="node"})) > 0.1
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: The clock on {{ $labels.instance }} has drifted.
+          description: >-
+            The clock on {{ $labels.instance }} has differed from the hub's by
+            {{ printf "%.3f" $value }} seconds for 10 minutes. Check chrony on that host with
+            chronyc tracking. If every host shows this at once, the hub's own clock is the one
+            that moved.

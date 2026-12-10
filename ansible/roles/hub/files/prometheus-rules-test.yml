@@ -358,3 +358,92 @@ tests:
               description: >-
                 The backup stage for vaultserv on hub last succeeded 21m 0s ago, longer than its
                 limit allows. Check its timer and its last run on hub.
+
+  # HostClockDrift fires once a host runs 0.2 s ahead for 10 minutes (ESV 3 case A1).
+  - interval: 1m
+    input_series:
+      - series: 'node_time_seconds{job="node",instance="engineserv"}'
+        values: '0.2+60x20'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: HostClockDrift
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: HostClockDrift
+        exp_alerts:
+          - exp_labels:
+              job: node
+              instance: engineserv
+              severity: warning
+            exp_annotations:
+              summary: The clock on engineserv has drifted.
+              description: >-
+                The clock on engineserv has differed from the hub's by 0.200 seconds for 10
+                minutes. Check chrony on that host with chronyc tracking. If every host shows
+                this at once, the hub's own clock is the one that moved.
+
+  # A clock behind by 0.2 s fires too, because the rule takes the absolute difference (A2).
+  - interval: 1m
+    input_series:
+      - series: 'node_time_seconds{job="node",instance="engineserv"}'
+        values: '-0.2+60x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: HostClockDrift
+        exp_alerts:
+          - exp_labels:
+              job: node
+              instance: engineserv
+              severity: warning
+            exp_annotations:
+              summary: The clock on engineserv has drifted.
+              description: >-
+                The clock on engineserv has differed from the hub's by 0.200 seconds for 10
+                minutes. Check chrony on that host with chronyc tracking. If every host shows
+                this at once, the hub's own clock is the one that moved.
+
+  # A drift under the 0.1 s threshold does not fire (A3).
+  - interval: 1m
+    input_series:
+      - series: 'node_time_seconds{job="node",instance="engineserv"}'
+        values: '0.09+60x20'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: HostClockDrift
+        exp_alerts: []
+
+  # A drift that clears before 10 minutes never fires (A4).
+  - interval: 1m
+    input_series:
+      - series: 'node_time_seconds{job="node",instance="engineserv"}'
+        values: '0.2+60x5 360.01+60x14'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: HostClockDrift
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: HostClockDrift
+        exp_alerts: []
+
+  # A drift just over the threshold fires (A5).
+  - interval: 1m
+    input_series:
+      - series: 'node_time_seconds{job="node",instance="engineserv"}'
+        values: '0.11+60x20'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: HostClockDrift
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: HostClockDrift
+        exp_alerts:
+          - exp_labels:
+              job: node
+              instance: engineserv
+              severity: warning
+            exp_annotations:
+              summary: The clock on engineserv has drifted.
+              description: >-
+                The clock on engineserv has differed from the hub's by 0.110 seconds for 10
+                minutes. Check chrony on that host with chronyc tracking. If every host shows
+                this at once, the hub's own clock is the one that moved.

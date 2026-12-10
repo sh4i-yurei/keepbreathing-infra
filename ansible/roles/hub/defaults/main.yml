@@ -80,6 +80,8 @@ hub_node_exporter_tailnet_hosts:
     address: "100.65.221.62:9100"
   - name: almaserv
     address: "100.116.219.6:9100"
+  - name: engineserv
+    address: "100.107.182.46:9100"
 
 # The Podman exporter's image, pinned to the digest of the v2.0.0 tag on Quay (Monitoring and alerting
 # decision #34). The digest fixes the exact image; the version is only readable from this comment.
@@ -95,6 +97,7 @@ hub_podman_exporter_droplet_hosts:
   - control
 hub_podman_exporter_tailnet_hosts:
   - vaultserv
+  - engineserv
 hub_podman_exporter_hosts: >-
   {{ hub_podman_exporter_droplet_hosts + hub_podman_exporter_tailnet_hosts }}
 
@@ -122,6 +125,8 @@ hub_journal_sources:
     address: "{{ hostvars['vaultserv'].journal_gateway_listen_address }}"
   - name: almaserv
     address: "100.116.219.6:19531"
+  - name: engineserv
+    address: "{{ hostvars['engineserv'].journal_gateway_listen_address }}"
 
 # Monitoring and alerting decisions #36, #56 and #57. Immutable image digests are from the
 # approved Part 5 design; the version names document which upstream release they identify.

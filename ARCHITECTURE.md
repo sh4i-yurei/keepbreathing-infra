@@ -41,10 +41,9 @@ flowchart TB
 ```
 
 The `hub` role runs the monitoring stack. Every other machine runs a journal gateway and
-`node_exporter`, and those with containers also run `podman_exporter`. EngineServ runs all three,
-but the hub does not yet pull its journal or scrape its metrics: `hub_journal_sources`,
-`hub_node_exporter_tailnet_hosts` and `hub_podman_exporter_tailnet_hosts` do not list it. The hub pulls
-the other machines' journals over mutual TLS and scrapes their metrics over HTTPS with basic auth. It reaches
+`node_exporter`, and those with containers also run `podman_exporter`. EngineServ runs all three, and the hub pulls its journal and scrapes its metrics like the
+other machines. The hub pulls the other machines' journals over mutual TLS and scrapes their metrics
+over HTTPS with basic auth. It reaches
 `web` and `mail` at their private addresses through `control`'s subnet route, which the `hub`
 role accepts while keeping the hub's own subnet on the main routing table.
 

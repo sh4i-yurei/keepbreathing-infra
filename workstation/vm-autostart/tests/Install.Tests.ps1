@@ -187,6 +187,49 @@ Describe 'VM autostart installer' {
         ($output -join "`n") | Should Match 'Changed: service start VM autostop'
     }
 
+    It 'I2: writes the token read from standard input without a newline, and prints no part of it' {
+        $script:parameters.NtfyTokenFromStdin = $true
+        $script:parameters.ReadTokenAction = { "tk_fixture`r`n" }
+
+        $output = @(& $installScript @parameters)
+
+        $tokenPath = Join-Path $script:destinationRoot 'ntfy-token'
+        [IO.File]::ReadAllText($tokenPath) | Should BeExactly 'tk_fixture'
+        @(Get-ChildItem -LiteralPath $script:destinationRoot -Filter 'ntfy-token*').Count | Should Be 1
+        ($output -join "`n") | Should Match 'Changed: ntfy token'
+        ($output -join "`n") | Should Not Match 'tk_fixture'
+    }
+
+    It 'I3: refuses an empty token or one with whitespace inside before writing anything' {
+        New-Item -ItemType Directory -Path $script:destinationRoot | Out-Null
+        $tokenPath = Join-Path $script:destinationRoot 'ntfy-token'
+        [IO.File]::WriteAllText($tokenPath, 'tk_old')
+        $script:parameters.NtfyTokenFromStdin = $true
+
+        foreach ($value in @('', "tk_a b")) {
+            $script:parameters.ReadTokenAction = { $value }.GetNewClosure()
+            $thrown = $null
+            try { & $installScript @parameters | Out-Null }
+            catch { $thrown = $_.Exception.Message }
+
+            $thrown | Should BeExactly 'The ntfy token read from standard input is empty or has whitespace in it.'
+            [IO.File]::ReadAllText($tokenPath) | Should BeExactly 'tk_old'
+            Test-Path -LiteralPath (Join-Path $script:destinationRoot 'startup.ps1') | Should Be $false
+            $script:state.Mutations | Should Be 0
+        }
+    }
+
+    It 'I4: leaves an existing token alone on a plain install' {
+        New-Item -ItemType Directory -Path $script:destinationRoot | Out-Null
+        $tokenPath = Join-Path $script:destinationRoot 'ntfy-token'
+        [IO.File]::WriteAllText($tokenPath, 'tk_old')
+
+        $output = @(& $installScript @parameters)
+
+        [IO.File]::ReadAllText($tokenPath) | Should BeExactly 'tk_old'
+        ($output -join "`n") | Should Not Match 'ntfy token'
+    }
+
     It 'refuses to change anything without elevation' {
         $script:parameters.AdministratorCheck = { $false }
         { & $installScript @parameters } | Should Throw
@@ -268,6 +311,47 @@ Describe 'VM autostart installer production adapters' {
         $source | Should Match 'PreshutdownTimeout'
         $source | Should Match 'SeServiceLogonRight'
         $source | Should Match 'EnsureStarted'
+    }
+
+    It 'I1: creates pending-pushes with modify rights for DELL and secures the token read-only when it exists' {
+        $root = $sourceRoot
+        $pendingDirectory = Join-Path $root 'pending-pushes'
+        $tokenPath = Join-Path $root 'ntfy-token'
+        $logDirectory = Join-Path $root 'logs'
+
+        foreach ($tokenExists in @($false, $true)) {
+            $state = @{ Validated = @(); Secured = @(); Created = @() }
+            $validate = { param($Path) $state.Validated += $Path }.GetNewClosure()
+            $create = { param($Path) $state.Created += $Path }.GetNewClosure()
+            $secure = {
+                param($Path, $AllowModify)
+                $state.Secured += "$Path|$AllowModify"
+                $true
+            }.GetNewClosure()
+            $exists = {
+                param($Path)
+                if ($Path -eq $pendingDirectory) { return $tokenExists }
+                if ($Path -eq $tokenPath) { return $tokenExists }
+                $true
+            }.GetNewClosure()
+
+            $null = Protect-InstallTree -Root $root -LogDirectory $logDirectory `
+                -PendingDirectory $pendingDirectory -FileNames @('startup.ps1', 'ntfy-token') `
+                -PathExistsAction $exists -ValidatePathAction $validate `
+                -CreateDirectoryAction $create -SecurePathAction $secure
+
+            ($state.Validated -contains $pendingDirectory) | Should Be $true
+            ($state.Secured -contains "$pendingDirectory|True") | Should Be $true
+            if ($tokenExists) {
+                $state.Created.Count | Should Be 0
+                ($state.Secured -contains "$tokenPath|False") | Should Be $true
+            }
+            else {
+                ($state.Created -contains $pendingDirectory) | Should Be $true
+                ($state.Created -contains $tokenPath) | Should Be $false
+                ($state.Secured -contains "$tokenPath|False") | Should Be $false
+            }
+        }
     }
 
     It 'validates install paths and separates runtime and log permissions' {

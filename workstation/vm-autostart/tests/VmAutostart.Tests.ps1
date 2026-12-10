@@ -423,4 +423,35 @@ Describe 'VM autostart module' {
         ([regex]::Matches($result.Error, "Fake repeated status failure for 'hub'\.")).Count | Should Be 1
         $result.Error | Should Match '; State after savestate: running\.$'
     }
+
+    It 'M1: records the state each VM was in before Start touched it' {
+        $cases = @(
+            @{ Scenario = 'state-aborted'; Before = 'aborted'; Action = 'Started' }
+            @{ Scenario = 'state-saved'; Before = 'saved'; Action = 'Started' }
+            @{ Scenario = 'state-poweroff'; Before = 'poweroff'; Action = 'Started' }
+            @{ Scenario = ''; Before = 'running'; Action = 'AlreadyRunning' }
+        )
+        foreach ($case in $cases) {
+            $caseRoot = Join-Path $TestDrive ([guid]::NewGuid().ToString())
+            New-Item -ItemType Directory -Path $caseRoot | Out-Null
+            $env:VM_AUTOSTART_FAKE_DIR = $caseRoot
+            $env:VM_AUTOSTART_SCENARIO = $case.Scenario
+            $single = $script:config.Clone(); $single.ManagedVms = @('hub')
+
+            $result = Start-ManagedVms -Config $single -VBoxManagePath $fakeVBoxManage -DelayAction {}
+
+            $result.StateBefore | Should BeExactly $case.Before
+            $result.Action | Should BeExactly $case.Action
+        }
+    }
+
+    It 'M2: records the first state read, not the last, when a VM has to be waited for' {
+        $env:VM_AUTOSTART_SCENARIO = 'start-unknown'
+        $single = $script:config.Clone(); $single.ManagedVms = @('hub')
+
+        $result = Start-ManagedVms -Config $single -VBoxManagePath $fakeVBoxManage -DelayAction {}
+
+        $result.StateBefore | Should BeExactly 'teleporting'
+        $result.Action | Should BeExactly 'Started'
+    }
 }

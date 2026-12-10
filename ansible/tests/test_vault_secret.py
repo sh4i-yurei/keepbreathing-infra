@@ -821,6 +821,7 @@ def fixture_items():
         "rclone mail (hub)",
         "rclone hub (hub)",
         "ntfy ticket-digest (hub)",
+        "ntfy workstation (hub)",
     ]
     return {
         name: {
@@ -1002,4 +1003,27 @@ def test_ntfy_server_renders_the_ticket_digest_user_from_the_role_defaults(
         "auth-users": ["ticket-digest:fixture-bcrypt-19:user"],
         "auth-access": ["ticket-digest:tickets:wo"],
         "auth-tokens": ["ticket-digest:fixture-token-19"],
+    }
+
+
+def test_ntfy_server_renders_the_workstation_user_from_the_role_defaults(
+    vault, monkeypatch
+):
+    path = "roles/hub/templates/ntfy-server.yml.j2"
+    defaults = yaml.safe_load((ANSIBLE / "roles/hub/defaults/main.yml").read_text())
+    variables = _render_context(vault, monkeypatch) | {
+        "hub_ntfy_users": defaults["hub_ntfy_users"]
+    }
+
+    rendered = yaml.safe_load(
+        render_vault_file(path, (ANSIBLE / path).read_text(), variables)
+    )
+
+    assert {
+        key: [entry for entry in rendered[key] if entry.startswith("workstation:")]
+        for key in ("auth-users", "auth-access", "auth-tokens")
+    } == {
+        "auth-users": ["workstation:fixture-bcrypt-20:user"],
+        "auth-access": ["workstation:pages:wo", "workstation:tickets:wo"],
+        "auth-tokens": ["workstation:fixture-token-20"],
     }

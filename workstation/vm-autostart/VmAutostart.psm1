@@ -160,9 +160,14 @@ function Add-VmStopError {
 function Get-BudgetElapsedSeconds {
     param(
         [Parameter(Mandatory = $true)][Diagnostics.Stopwatch] $Stopwatch,
-        [Parameter(Mandatory = $true)][double] $ScheduledElapsedSeconds
+        [Parameter(Mandatory = $true)][double] $ScheduledElapsedSeconds,
+        [scriptblock] $ElapsedSecondsAction
     )
-    [Math]::Max($ScheduledElapsedSeconds, $Stopwatch.Elapsed.TotalSeconds)
+    $clockElapsedSeconds = if ($null -ne $ElapsedSecondsAction) {
+        [double] (& $ElapsedSecondsAction)
+    }
+    else { $Stopwatch.Elapsed.TotalSeconds }
+    [Math]::Max($ScheduledElapsedSeconds, $clockElapsedSeconds)
 }
 
 function Set-TerminalStopResult {
@@ -394,7 +399,8 @@ function Start-ManagedVms {
     param(
         [Parameter(Mandatory = $true)][hashtable] $Config,
         [string] $VBoxManagePath = $Config.VBoxManagePath,
-        [scriptblock] $DelayAction = { param($Seconds) Start-Sleep -Seconds $Seconds }
+        [scriptblock] $DelayAction = { param($Seconds) Start-Sleep -Seconds $Seconds },
+        [scriptblock] $ElapsedSecondsAction
     )
 
     $pending = @($Config.ManagedVms)
@@ -408,7 +414,7 @@ function Start-ManagedVms {
     $scheduledElapsedSeconds = 0.0
 
     while ($pending.Count -gt 0) {
-        $elapsedSeconds = Get-BudgetElapsedSeconds -Stopwatch $stopwatch -ScheduledElapsedSeconds $scheduledElapsedSeconds
+        $elapsedSeconds = Get-BudgetElapsedSeconds -Stopwatch $stopwatch -ScheduledElapsedSeconds $scheduledElapsedSeconds -ElapsedSecondsAction $ElapsedSecondsAction
         $remainingSeconds = $Config.StartTimeoutSeconds - $elapsedSeconds
         if ($remainingSeconds -le 0) {
             throw (New-StartFailureMessage -Config $Config -FailuresByVm $failuresByVm `
@@ -417,7 +423,7 @@ function Start-ManagedVms {
 
         $queryTimeout = [Math]::Min($Config.StatusCallTimeoutSeconds, $remainingSeconds)
         $stateResults = Get-VmStates -VBoxManagePath $VBoxManagePath -VmNames $pending -TimeoutSeconds $queryTimeout
-        $elapsedSeconds = Get-BudgetElapsedSeconds -Stopwatch $stopwatch -ScheduledElapsedSeconds $scheduledElapsedSeconds
+        $elapsedSeconds = Get-BudgetElapsedSeconds -Stopwatch $stopwatch -ScheduledElapsedSeconds $scheduledElapsedSeconds -ElapsedSecondsAction $ElapsedSecondsAction
         $remainingSeconds = $Config.StartTimeoutSeconds - $elapsedSeconds
         if ($remainingSeconds -le 0) {
             throw (New-StartFailureMessage -Config $Config -FailuresByVm $failuresByVm `
@@ -484,7 +490,7 @@ function Start-ManagedVms {
 
         $pending = @($nextPending)
         if ($pending.Count -eq 0) { break }
-        $elapsedSeconds = Get-BudgetElapsedSeconds -Stopwatch $stopwatch -ScheduledElapsedSeconds $scheduledElapsedSeconds
+        $elapsedSeconds = Get-BudgetElapsedSeconds -Stopwatch $stopwatch -ScheduledElapsedSeconds $scheduledElapsedSeconds -ElapsedSecondsAction $ElapsedSecondsAction
         $delaySeconds = [Math]::Min($Config.RetryIntervalSeconds, $Config.StartTimeoutSeconds - $elapsedSeconds)
         if ($delaySeconds -le 0) {
             throw (New-StartFailureMessage -Config $Config -FailuresByVm $failuresByVm `

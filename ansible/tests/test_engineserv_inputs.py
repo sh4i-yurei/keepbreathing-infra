@@ -1,4 +1,4 @@
-"""Check EngineServ database verifier validation through the role entry point."""
+"""Check EngineServ's retired database and login names through the role entry point."""
 
 import json
 import os
@@ -9,76 +9,78 @@ import pytest
 
 
 ANSIBLE = Path(__file__).resolve().parents[1]
-VERIFIER = (
-    "SCRAM-SHA-256$4096:9sQF7GUrv6Ab5t5/byJlZg==$"
-    "W6LKiO5KrkehVEiBEy8nfFmcycQvsmn4AOrZYXbpUIE=:"
-    "Nqd3cJNIKRalIW8KFbHD92piwCdOm7P2/o9bv0orVNs="
-)
-NAMES = ("engine_migrate", "engine_runtime", "engine_inbox", "engine_backup")
 
 
 @pytest.mark.parametrize(
-    ("replacement", "message", "forbidden"),
+    ("variables", "message"),
     [
-        ({}, None, None),
+        ({}, None),
         (
-            {"engine_inbox": "correct-horse-battery"},
-            "engineserv_database_verifiers.engine_inbox is not a SCRAM-SHA-256 verifier",
-            "correct-horse-battery",
-        ),
-        (
-            {"engine_runtime": VERIFIER + "'"},
-            "engineserv_database_verifiers.engine_runtime is not a SCRAM-SHA-256 verifier",
-            VERIFIER + "'",
-        ),
-        (
-            {"engine_runtime": "bad-runtime", "engine_backup": "bad-backup"},
-            "engineserv_database_verifiers.engine_runtime is not a SCRAM-SHA-256 verifier",
-            "bad-runtime",
-        ),
-        (
-            {"engine_backup": None},
-            "engineserv_database_verifiers must name exactly",
+            {
+                "engineserv_retired_databases": ["engine", "_old_1"],
+                "engineserv_retired_logins": ["engine_migrate", "engine_backup"],
+            },
             None,
         ),
         (
-            {"engine_admin": VERIFIER},
-            "engineserv_database_verifiers must name exactly",
-            None,
+            {"engineserv_retired_databases": ["postgres"]},
+            "engineserv: retired database postgres is not allowed",
+        ),
+        (
+            {"engineserv_retired_databases": ["template0"]},
+            "engineserv: retired database template0 is not allowed",
+        ),
+        (
+            {"engineserv_retired_databases": ["engine", "template1"]},
+            "engineserv: retired database template1 is not allowed",
+        ),
+        (
+            {"engineserv_retired_databases": ["Bad-Name"]},
+            "engineserv: retired database Bad-Name is not allowed",
+        ),
+        (
+            {"engineserv_retired_databases": ["1engine"]},
+            "engineserv: retired database 1engine is not allowed",
+        ),
+        (
+            {"engineserv_retired_logins": ["postgres"]},
+            "engineserv: retired login postgres is not allowed",
+        ),
+        (
+            {"engineserv_retired_logins": ["engine_migrate", "bad name"]},
+            "engineserv: retired login bad name is not allowed",
+        ),
+        (
+            {"engineserv_retired_logins": ["engine;DROP"]},
+            "engineserv: retired login engine;DROP is not allowed",
+        ),
+        (
+            {"engineserv_retired_databases": "engine"},
+            "engineserv: engineserv_retired_databases is not a list",
+        ),
+        (
+            {"engineserv_retired_logins": {"engine_migrate": 1}},
+            "engineserv: engineserv_retired_logins is not a list",
         ),
     ],
 )
-def test_verifier_inputs(
-    tmp_path: Path,
-    replacement: dict[str, str | None],
-    message: str | None,
-    forbidden: str | None,
+def test_retired_name_inputs(
+    tmp_path: Path, variables: dict[str, object], message: str | None
 ) -> None:
-    values = {name: VERIFIER for name in NAMES}
-    for key, value in replacement.items():
-        if value is None:
-            del values[key]
-        else:
-            values[key] = value
-    result = run(tmp_path, values)
+    result = run(tmp_path, variables)
     output = result.stdout + result.stderr
     assert result.returncode == (2 if message else 0), output
     if message:
-        assert "engineserv: " + message in output
-    if forbidden:
-        assert forbidden not in output
+        assert message in output
 
 
-@pytest.mark.parametrize("value", ["not-a-mapping", None])
-def test_reject_non_mapping(tmp_path: Path, value: str | None) -> None:
-    result = run(tmp_path, value)
-    output = result.stdout + result.stderr
-    assert result.returncode == 2, output
-    assert "engineserv: engineserv_database_verifiers is not a mapping" in output
-    assert "not-a-mapping" not in output
+def test_a_trailing_newline_is_not_part_of_a_name(tmp_path: Path) -> None:
+    result = run(tmp_path, {"engineserv_retired_logins": ["engine_migrate\n"]})
+    assert result.returncode == 2, result.stdout + result.stderr
+    assert "engineserv: retired login engine_migrate" in result.stdout + result.stderr
 
 
-def run(tmp_path: Path, value: object) -> subprocess.CompletedProcess[str]:
+def run(tmp_path: Path, variables: dict[str, object]) -> subprocess.CompletedProcess[str]:
     playbook = tmp_path / "inputs.yml"
     playbook.write_text(
         "---\n- hosts: localhost\n  connection: local\n  gather_facts: false\n"
@@ -86,10 +88,7 @@ def run(tmp_path: Path, value: object) -> subprocess.CompletedProcess[str]:
         "        name: engineserv\n        tasks_from: inputs\n"
     )
     vars_file = tmp_path / "vars.json"
-    vars_file.write_text(
-        json.dumps({} if value is None else {"engineserv_database_verifiers": value})
-    )
-    vars_file.chmod(0o600)
+    vars_file.write_text(json.dumps(variables))
     env = {key: os.environ[key] for key in ("PATH", "HOME")}
     env.update(ANSIBLE_CONFIG=str(ANSIBLE / "ansible.cfg"), ANSIBLE_NOCOLOR="1")
     return subprocess.run(

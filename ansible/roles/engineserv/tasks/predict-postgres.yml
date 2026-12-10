@@ -41,28 +41,3 @@
   ansible.builtin.debug:
     msg: Would start engineserv-pod.service
   changed_when: true
-
-- name: Predict PostgreSQL's logins on a fresh account
-  ansible.builtin.debug:
-    msg: "Would create login {{ item }}"
-  changed_when: true
-  loop:
-    - engine_migrate
-    - engine_runtime
-    - engine_inbox
-    - engine_backup
-
-- name: Predict PostgreSQL's database on a fresh account
-  ansible.builtin.debug:
-    msg: Would create the database engine owned by engine_migrate
-  changed_when: true
-
-- name: Predict PostgreSQL's database grants on a fresh account
-  ansible.builtin.debug:
-    msg: Would grant CONNECT on engine to the four logins only
-  changed_when: true
-
-- name: Predict PostgreSQL's vector extension on a fresh account
-  ansible.builtin.debug:
-    msg: Would create the vector extension in engine
-  changed_when: true

@@ -5,3 +5,8 @@ engineserv_clock_max_offset: 0.1
 # pgvector 0.8.7-pg18, with PostgreSQL 18.7.
 engineserv_postgres_image: docker.io/pgvector/pgvector@sha256:4bdc16048580b56345bca441bffe8d9b45dd2f5d76963808c853df1661df6e00
 engineserv_postgres_stop_timeout: 60
+# Names left behind by the removed workflow engine. Databases are dropped only when
+# engineserv_drop_retired_databases is true, after the final dump has been taken.
+engineserv_retired_databases: []
+engineserv_retired_logins: []
+engineserv_drop_retired_databases: false

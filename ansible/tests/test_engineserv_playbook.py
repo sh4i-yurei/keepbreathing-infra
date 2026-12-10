@@ -106,23 +106,6 @@ def test_uuid_must_end_at_last_hex_digit(tmp_path: Path) -> None:
         "---\n- name: Validate EngineServ UUID\n  hosts: localhost\n  connection: local\n  gather_facts: false\n  become: false\n  roles:\n    - engineserv\n"
     )
     invalid = "4f849633-70d7-40d0-ace5-30cd44fff1b5x"
-    verifier_file = tmp_path / "verifiers.json"
-    verifier_file.write_text(
-        json.dumps(
-            {
-                "engineserv_database_verifiers": {
-                    name: "SCRAM-SHA-256$4096:9sQF7GUrv6Ab5t5/byJlZg==$W6LKiO5KrkehVEiBEy8nfFmcycQvsmn4AOrZYXbpUIE=:Nqd3cJNIKRalIW8KFbHD92piwCdOm7P2/o9bv0orVNs="
-                    for name in (
-                        "engine_migrate",
-                        "engine_runtime",
-                        "engine_inbox",
-                        "engine_backup",
-                    )
-                }
-            }
-        )
-    )
-    verifier_file.chmod(0o600)
     result = run(
         "ansible-playbook",
         "-i",
@@ -134,8 +117,6 @@ def test_uuid_must_end_at_last_hex_digit(tmp_path: Path) -> None:
         "baseline_container_user=esdtest",
         "-e",
         f"engineserv_data_uuid={invalid}",
-        "-e",
-        f"@{verifier_file}",
     )
     output = result.stdout + result.stderr
     assert result.returncode == 2, output

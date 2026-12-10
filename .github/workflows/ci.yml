@@ -1380,8 +1380,8 @@ jobs:
           if [[ $(tail -n 1 /tmp/engineserv-postgres.log) != 'engineserv-postgres driver: all cases passed' ]]; then
             echo 'ASSERTION FAILED: engineserv-postgres driver success message was not its last line'; exit 1
           fi
-          if [[ $(grep -c '^PASS ' /tmp/engineserv-postgres.log) != 15 ]]; then
-            echo 'ASSERTION FAILED: engineserv-postgres driver did not pass 15 cases'; exit 1
+          if [[ $(grep -c '^PASS ' /tmp/engineserv-postgres.log) != 18 ]]; then
+            echo 'ASSERTION FAILED: engineserv-postgres driver did not pass 18 cases'; exit 1
           fi
       - name: Full driver cleans up
         shell: bash

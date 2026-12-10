@@ -9,7 +9,7 @@
     FAKE_TAILSCALE_CALLS: "{{ lookup('ansible.builtin.env', 'FAKE_TAILSCALE_CALLS') }}"
     FAKE_TAILSCALE_STATIC: "{{ lookup('ansible.builtin.env', 'FAKE_TAILSCALE_STATIC') }}"
   tasks:
-    - name: Validate database verifiers
+    - name: Check the retired names
       ansible.builtin.import_role:
         name: engineserv
         tasks_from: inputs

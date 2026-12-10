@@ -1,5 +1,5 @@
 ---
-# Runs PostgreSQL 18 with the pgvector extension and the workflow engine as containers.
+# Runs PostgreSQL 18 with the pgvector extension as a container, for the pipelines' own databases.
 baseline_container_user: keepbreath9
 
 # node_exporter listens on the tailnet address, behind a password from this machine's own vault item,
@@ -30,12 +30,8 @@ podman_exporter_basic_auth_hash: "{{ lookup('vault_secret', 'podman_exporter pro
 # The existing XFS data disk is identified by its filesystem UUID.
 engineserv_data_uuid: 4f849633-70d7-40d0-ace5-30cd44fff1b5
 
-# The vault item holds verifiers only; usable database passwords stay in OpenBao.
-engineserv_database_verifiers:
-  engine_migrate: "{{ lookup('vault_secret', 'engine database verifiers (engineserv)', field='engine_migrate') }}"
-  engine_runtime: "{{ lookup('vault_secret', 'engine database verifiers (engineserv)', field='engine_runtime') }}"
-  engine_inbox: "{{ lookup('vault_secret', 'engine database verifiers (engineserv)', field='engine_inbox') }}"
-  engine_backup: "{{ lookup('vault_secret', 'engine database verifiers (engineserv)', field='engine_backup') }}"
-
-# The engine's AppRoles, whose role and secret IDs this host keeps as host-key systemd credentials.
-engineserv_openbao_approles: [engine, engine-migrate]
+# The workflow engine is gone. These names are removed from this host, and from PostgreSQL once
+# engineserv_drop_retired_databases=true is passed after the final dump.
+engineserv_retired_openbao_approles: [engine, engine-migrate]
+engineserv_retired_databases: [engine]
+engineserv_retired_logins: [engine_migrate, engine_runtime, engine_inbox, engine_backup]

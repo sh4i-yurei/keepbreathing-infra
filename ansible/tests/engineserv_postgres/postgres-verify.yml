@@ -7,7 +7,7 @@
     - name: Read workload account details
       ansible.builtin.getent:
         database: passwd
-    - name: Check the pod, logins, database and vector extension
+    - name: Check the pod and that no retired database or login remains
       ansible.builtin.import_role:
         name: engineserv
         tasks_from: postgres-verify

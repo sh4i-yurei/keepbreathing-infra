@@ -1,40 +1,28 @@
 ---
-- name: Require a mapping of database verifiers
+- name: Require lists of retired databases and logins
   ansible.builtin.fail:
-    msg: "engineserv: engineserv_database_verifiers is not a mapping"
-  when: engineserv_database_verifiers is not defined or engineserv_database_verifiers is not mapping
+    msg: "engineserv: {{ item }} is not a list"
+  vars:
+    engineserv_input_value: "{{ lookup('ansible.builtin.vars', item, default=[]) }}"
+  when: >-
+    engineserv_input_value is not sequence or engineserv_input_value is string
+    or engineserv_input_value is mapping
+  loop: [engineserv_retired_databases, engineserv_retired_logins]
 
-- name: Check database verifier names
-  ansible.builtin.set_fact:
-    engineserv_verifier_names_valid: >-
-      {{ (engineserv_database_verifiers.keys() | list | sort) ==
-         (['engine_migrate', 'engine_runtime', 'engine_inbox', 'engine_backup'] | sort) }}
-  no_log: true
-
-- name: Require exactly the four database logins
+# A retired name goes into DROP statements as a psql variable, but it is still checked here so a
+# typo cannot name PostgreSQL's own databases. \Z rejects a trailing newline that $ would allow.
+- name: Require safe retired database names
   ansible.builtin.fail:
-    msg: "engineserv: engineserv_database_verifiers must name exactly engine_migrate, engine_runtime, engine_inbox and engine_backup"
-  when: not engineserv_verifier_names_valid
+    msg: "engineserv: retired database {{ item }} is not allowed; use a lower-case name other than postgres, template0 or template1"
+  when: >-
+    item is not string or item is not match('^[a-z_][a-z0-9_]*\Z')
+    or item in ['postgres', 'template0', 'template1']
+  loop: "{{ engineserv_retired_databases | default([]) }}"
 
-- name: Find invalid database verifiers
-  ansible.builtin.set_fact:
-    engineserv_invalid_verifiers: >-
-      {{ (engineserv_invalid_verifiers | default([])) +
-         ([item] if engineserv_database_verifiers[item] is not match(
-           '^SCRAM-SHA-256\$4096:[A-Za-z0-9+/]+={0,2}\$[A-Za-z0-9+/]+={0,2}:[A-Za-z0-9+/]+={0,2}\Z'
-         ) else []) }}
-  loop:
-    - engine_migrate
-    - engine_runtime
-    - engine_inbox
-    - engine_backup
-  loop_control:
-    label: "{{ item }}"
-  no_log: true
-
-- name: Require SCRAM-SHA-256 verifiers
+- name: Require safe retired login names
   ansible.builtin.fail:
-    msg: >-
-      engineserv: engineserv_database_verifiers.{{ engineserv_invalid_verifiers[0] }}
-      is not a SCRAM-SHA-256 verifier; give the verifier from the vault item, never a password
-  when: engineserv_invalid_verifiers | length > 0
+    msg: "engineserv: retired login {{ item }} is not allowed; use a lower-case name other than postgres, template0 or template1"
+  when: >-
+    item is not string or item is not match('^[a-z_][a-z0-9_]*\Z')
+    or item in ['postgres', 'template0', 'template1']
+  loop: "{{ engineserv_retired_logins | default([]) }}"

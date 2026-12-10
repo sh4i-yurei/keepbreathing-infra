@@ -15,6 +15,7 @@ created_account=false
 created_data=false
 mounted_data=false
 listener_pid=
+held_pid=
 undo_add 'remove EngineServ PostgreSQL work' undo_work
 undo_work() { rm -rf -- "$work"; }
 undo_add 'remove EngineServ PostgreSQL data mount folder' undo_data
@@ -31,6 +32,8 @@ undo_account() {
 }
 undo_add 'stop driver-created listener' undo_listener
 undo_listener() { if [[ -n $listener_pid ]]; then kill "$listener_pid" 2>/dev/null || true; wait "$listener_pid" 2>/dev/null || true; fi; }
+undo_add 'stop driver-created held connection' undo_held
+undo_held() { if [[ -n $held_pid ]]; then kill "$held_pid" 2>/dev/null || true; wait "$held_pid" 2>/dev/null || true; fi; }
 undo_install
 runner_save_environment
 
@@ -43,32 +46,14 @@ vars_file=$work/vars.json
 pass_dir=$work/pass
 mkdir "$pass_dir"
 chmod 0700 "$pass_dir"
-python3 - "$vars_file" "$pass_dir/.pgpass" <<'PY'
-import base64
-import hashlib
-import hmac
-import json
-import pathlib
-import secrets
-import sys
-
-def verifier(password, salt):
-    salted = hashlib.pbkdf2_hmac('sha256', password.encode(), salt, 4096)
-    client = hmac.new(salted, b'Client Key', 'sha256').digest()
-    stored = hashlib.sha256(client).digest()
-    server = hmac.new(salted, b'Server Key', 'sha256').digest()
-    enc = lambda value: base64.b64encode(value).decode()
-    return f'SCRAM-SHA-256$4096:{enc(salt)}${enc(stored)}:{enc(server)}'
-
-names = ('engine_migrate', 'engine_runtime', 'engine_inbox', 'engine_backup')
-passwords = {name: secrets.token_urlsafe(24) for name in names}
-passwords['engine_runtime'] = 'engineserv-golden-vector-2026'
-values = {name: verifier(passwords[name], secrets.token_bytes(16)) for name in names}
-values['engine_runtime'] = 'SCRAM-SHA-256$4096:9sQF7GUrv6Ab5t5/byJlZg==$W6LKiO5KrkehVEiBEy8nfFmcycQvsmn4AOrZYXbpUIE=:Nqd3cJNIKRalIW8KFbHD92piwCdOm7P2/o9bv0orVNs='
-pathlib.Path(sys.argv[1]).write_text(json.dumps({'engineserv_database_verifiers': values}))
-pathlib.Path(sys.argv[2]).write_text(''.join(f'127.0.0.1:5432:engine:{name}:{passwords[name]}\n' for name in names))
-PY
+printf '{}\n' >"$vars_file"
+: >"$pass_dir/.pgpass"
 chmod 0600 "$vars_file" "$pass_dir/.pgpass"
+engine_logins=(engine_migrate engine_runtime engine_inbox engine_backup)
+retired_engine='{"engineserv_retired_databases":["engine"],"engineserv_retired_logins":["engine_migrate","engine_runtime","engine_inbox","engine_backup"]}'
+retired_logins_only='{"engineserv_retired_logins":["engine_migrate","engine_runtime","engine_inbox","engine_backup"]}'
+retired_keepme='{"engineserv_retired_databases":["keepme"],"engineserv_retired_logins":["keepme_owner"]}'
+drop_databases='engineserv_drop_retired_databases=true'
 
 play() {
   local file=$1 log=$2 account
@@ -92,11 +77,17 @@ as_user() {
 psql_local() {
   as_user podman exec -i -u postgres engineserv-postgres psql -X -A -t -v ON_ERROR_STOP=1 "$@"
 }
+# Run one SQL text as the container's superuser; extra arguments go to psql.
+sql() {
+  local text=$1
+  shift
+  printf '%s\n' "$text" | psql_local "$@"
+}
 psql_tcp() {
-  local account=$1 password_file=${2:-.pgpass}
+  local account=$1 database=$2 password_file=${3:-.pgpass}
   as_user podman run --rm --network host \
     --volume "$pass_dir:/pass:ro,Z" --env "PGPASSFILE=/pass/$password_file" \
-    "$image" psql -X -A -t -w -h 127.0.0.1 -p 5432 -U "$account" -d engine -c 'select 1'
+    "$image" psql -X -A -t -w -h 127.0.0.1 -p 5432 -U "$account" -d "$database" -c 'select 1'
 }
 expect_failure() {
   local log=$1 expected=$2
@@ -108,6 +99,34 @@ expect_full_failure() {
 }
 expect_recap() {
   grep -Eq "localhost[[:space:]]+:.*$2" "$1" || fail "$3"
+}
+database_exists() { [[ $(sql "SELECT count(*) FROM pg_database WHERE datname = '$1';") == 1 ]]; }
+login_exists() { [[ $(sql "SELECT count(*) FROM pg_roles WHERE rolname = '$1';") == 1 ]]; }
+engine_hba_rows() { sql "SELECT count(*) FROM pg_hba_file_rules WHERE database::text LIKE '%engine%';"; }
+# The state the engine left behind: its database, its four logins, a row, the vector
+# extension and the old access line, beside a decoy database that must survive.
+build_old_state() {
+  sql "CREATE ROLE engine_migrate LOGIN; CREATE ROLE engine_runtime LOGIN; CREATE ROLE engine_inbox LOGIN; CREATE ROLE engine_backup LOGIN;
+CREATE DATABASE engine OWNER engine_migrate;
+REVOKE CONNECT ON DATABASE engine FROM PUBLIC;
+GRANT CONNECT ON DATABASE engine TO engine_runtime, engine_inbox, engine_backup;" >"$work/old-state.log"
+  sql 'CREATE EXTENSION vector; CREATE TABLE driver_row (id integer); INSERT INTO driver_row VALUES (7);' -d engine >>"$work/old-state.log"
+  printf 'host engine engine_migrate,engine_runtime,engine_inbox,engine_backup 127.0.0.1/32 scram-sha-256\n' \
+    | as_user tee -a /home/pgtest/.config/engineserv/pg_hba.conf >/dev/null
+}
+build_decoy() {
+  sql 'CREATE ROLE keepme_owner LOGIN; CREATE DATABASE keepme OWNER keepme_owner;' >"$work/decoy.log"
+  sql 'CREATE TABLE keepme_row (id integer); INSERT INTO keepme_row VALUES (11);' -d keepme >>"$work/decoy.log"
+}
+expect_decoy() {
+  database_exists keepme || fail "$1: the decoy database keepme was dropped"
+  login_exists keepme_owner || fail "$1: the decoy login keepme_owner was dropped"
+  [[ $(sql 'SELECT id FROM keepme_row;' -d keepme) == 11 ]] || fail "$1: the decoy row is gone"
+}
+expect_old_state() {
+  database_exists engine || fail "$1: database engine is gone"
+  for name in "${engine_logins[@]}"; do login_exists "$name" || fail "$1: login $name is gone"; done
+  [[ $(sql 'SELECT id FROM driver_row;' -d engine) == 7 ]] || fail "$1: the row in engine is gone"
 }
 
 # The first refusal is before tmpfs exists. The role must not make a data folder on /srv.
@@ -137,10 +156,6 @@ expected = [
     'Would write /home/pgcheck/.config/containers/systemd/engineserv-postgres.container',
     "Would download docker.io/pgvector/pgvector@sha256:4bdc16048580b56345bca441bffe8d9b45dd2f5d76963808c853df1661df6e00 into pgcheck's storage",
     'Would start engineserv-pod.service',
-    *[f'Would create login {name}' for name in ('engine_migrate', 'engine_runtime', 'engine_inbox', 'engine_backup')],
-    'Would create the database engine owned by engine_migrate',
-    'Would grant CONNECT on engine to the four logins only',
-    'Would create the vector extension in engine',
     'Would forward tailnet TCP 5432 to 127.0.0.1:5432',
 ]
 assert actual == expected, (actual, expected)
@@ -164,6 +179,7 @@ fi
 rm /srv/pgtest-data/postgres/stray
 printf 'PASS 13 stray data folder refused\n'
 
+# A fresh cluster with empty retired lists holds no engine database, no engine login and one access rule.
 play role "$work/initial.log" pgtest || fail 'first PostgreSQL role run failed'
 [[ $(cat /srv/pgtest-data/postgres/18/docker/PG_VERSION) == 18 ]] || fail 'PostgreSQL version marker differs'
 [[ $(stat -c %a /srv/pgtest-data/postgres) == 700 ]] || fail 'data folder mode differs'
@@ -171,43 +187,30 @@ play role "$work/initial.log" pgtest || fail 'first PostgreSQL role run failed'
 [[ $(stat -c '%U:%G:%a' /home/pgtest/.config/engineserv/pg_hba.conf) == pgtest:pgtest:600 ]] || fail 'pg_hba.conf ownership or mode differs'
 [[ $(stat -c %a /home/pgtest/.config/engineserv) == 700 ]] || fail 'private config folder mode differs'
 [[ $(as_user systemctl --user is-active engineserv-pod.service) == active ]] || fail 'pod is not active'
-[[ $(printf "SELECT extversion FROM pg_extension WHERE extname='vector';\n" | psql_local -d engine) == 0.8.7 ]] || fail 'vector version differs'
+[[ $(sql "SELECT string_agg(datname, ',' ORDER BY datname) FROM pg_database;") == postgres,template0,template1 ]] || fail 'a fresh cluster holds an extra database'
+[[ $(sql "SELECT string_agg(rolname, ',' ORDER BY rolname) FROM pg_roles WHERE rolname !~ '^pg_';") == postgres ]] || fail 'a fresh cluster holds an extra login'
+[[ $(cat /home/pgtest/.config/engineserv/pg_hba.conf) == $'# Managed by Ansible (roles/engineserv). Edits here are overwritten.\nlocal all postgres peer' ]] || fail 'pg_hba.conf is not the header and the local postgres rule'
+[[ $(sql "SELECT count(*) FROM pg_hba_file_rules;") == 1 ]] || fail 'pg_hba_file_rules does not hold exactly one row'
+[[ $(sql "SELECT type || '|' || array_to_string(database, ',') || '|' || array_to_string(user_name, ',') FROM pg_hba_file_rules;") == 'local|all|postgres' ]] || fail 'the one access rule is not local, all, postgres'
 [[ $(cat "$FAKE_TAILSCALE_CALLS") == 'serve --bg --yes --tcp=5432 tcp://127.0.0.1:5432' ]] || fail 'Tailscale call differs'
 printf 'PASS 14 first PostgreSQL run\n'
 
-for account in engine_migrate engine_runtime engine_inbox engine_backup; do
-  [[ $(psql_tcp "$account") == 1 ]] || fail "$account cannot log in"
-done
-printf "SELECT rolname || '|' || rolpassword FROM pg_authid WHERE rolname LIKE 'engine_%%' ORDER BY rolname;\n" | psql_local >"$work/stored-roles.txt"
-python3 - "$vars_file" "$work/stored-roles.txt" <<'PY' || fail 'stored verifiers differ'
-import json, pathlib, sys
-expected = json.loads(pathlib.Path(sys.argv[1]).read_text())['engineserv_database_verifiers']
-actual = dict(line.split('|', 1) for line in pathlib.Path(sys.argv[2]).read_text().splitlines())
-assert actual == expected
-PY
-printf '127.0.0.1:5432:engine:engine_runtime:wrong-password\n' >"$pass_dir/wrong.pgpass"
-chown pgtest:pgtest "$pass_dir/wrong.pgpass"
-chmod 0600 "$pass_dir/wrong.pgpass"
-if psql_tcp engine_runtime wrong.pgpass >"$work/wrong-refused.log" 2>&1; then fail 'wrong password was accepted'; fi
-expect_full_failure "$work/wrong-refused.log" 'psql: error: connection to server at "127.0.0.1", port 5432 failed: FATAL:  password authentication failed for user "engine_runtime"'
 for account in nobody postgres; do
-  if psql_tcp "$account" >"$work/$account-refused.log" 2>&1; then fail "$account logged in over TCP"; fi
-  expect_full_failure "$work/$account-refused.log" "psql: error: connection to server at \"127.0.0.1\", port 5432 failed: FATAL:  no pg_hba.conf entry for host \"127.0.0.1\", user \"$account\", database \"engine\", no encryption"
+  if psql_tcp "$account" postgres >"$work/$account-refused.log" 2>&1; then fail "$account logged in over TCP"; fi
+  expect_full_failure "$work/$account-refused.log" "psql: error: connection to server at \"127.0.0.1\", port 5432 failed: FATAL:  no pg_hba.conf entry for host \"127.0.0.1\", user \"$account\", database \"postgres\", no encryption"
 done
-printf "CREATE ROLE intruder LOGIN PASSWORD 'throwaway-intruder';\n" | psql_local >"$work/intruder-create.log"
-if psql_tcp intruder >"$work/intruder-refused.log" 2>&1; then fail 'intruder logged in over TCP'; fi
-expect_full_failure "$work/intruder-refused.log" 'psql: error: connection to server at "127.0.0.1", port 5432 failed: FATAL:  no pg_hba.conf entry for host "127.0.0.1", user "intruder", database "engine", no encryption'
-printf 'PASS 15 four logins and TCP refusals\n'
-
-[[ $(as_user podman run --rm --pod engineserv "$image" pg_isready -h 127.0.0.1 -p 5432) == '127.0.0.1:5432 - accepting connections' ]] || fail 'pod readiness differs'
-printf 'PASS 16 engine pod slot\n'
+sql "CREATE ROLE intruder LOGIN PASSWORD 'throwaway-intruder';" >"$work/intruder-create.log"
+if psql_tcp intruder postgres >"$work/intruder-refused.log" 2>&1; then fail 'intruder logged in over TCP'; fi
+expect_full_failure "$work/intruder-refused.log" 'psql: error: connection to server at "127.0.0.1", port 5432 failed: FATAL:  no pg_hba.conf entry for host "127.0.0.1", user "intruder", database "postgres", no encryption'
+sql 'DROP ROLE intruder;' >"$work/intruder-drop.log"
+printf 'PASS 15 TCP logins refused\n'
 
 play role "$work/check-existing.log" pgtest --check || fail 'existing check-mode run failed'
 if grep -Fq '"msg": "Would ' "$work/check-existing.log"; then fail 'existing check mode predicted change'; fi
 expect_recap "$work/check-existing.log" 'changed=0.*failed=0' 'existing check mode changed'
 printf 'PASS 17 existing account rehearsal\n'
 
-printf 'CREATE TABLE driver_row (id integer); INSERT INTO driver_row VALUES (7);\n' | psql_local -d engine >"$work/table.log"
+sql 'CREATE TABLE driver_row (id integer); INSERT INTO driver_row VALUES (7);' -d postgres >"$work/table.log"
 marker_before=$(stat -c %Y /srv/pgtest-data/postgres/18/docker/PG_VERSION)
 stop_start=$(date +%s)
 as_user systemctl --user stop engineserv-pod.service
@@ -217,7 +220,7 @@ grep -Fq 'database system is shut down' "$work/shutdown.log" || fail 'PostgreSQL
 as_user podman create --name engineserv-postgres "$image" >"$work/stale-id"
 play role "$work/stale.log" pgtest || fail 'stale container replacement failed'
 expect_recap "$work/stale.log" 'changed=[1-9][0-9]*.*failed=0' 'stale container replacement reported no change'
-[[ $(printf 'SELECT id FROM driver_row;\n' | psql_local -d engine) == 7 ]] || fail 'row did not survive restart'
+[[ $(sql 'SELECT id FROM driver_row;' -d postgres) == 7 ]] || fail 'row did not survive restart'
 [[ $(stat -c %Y /srv/pgtest-data/postgres/18/docker/PG_VERSION) == "$marker_before" ]] || fail 'cluster was reinitialised'
 container_pod_id=$(as_user podman container inspect -f '{{.Pod}}' engineserv-postgres) || fail 'replacement container left the pod'
 pod_id=$(as_user podman pod inspect -f '{{.ID}}' engineserv) || fail 'replacement container left the pod'
@@ -230,55 +233,8 @@ expect_recap "$work/third.log" 'changed=0.*failed=0' 'third role run changed'
 [[ $(as_user systemctl --user show -p ActiveEnterTimestamp --value engineserv-pod.service) == "$active_before" ]] || fail 'pod restarted on third run'
 printf 'PASS 19 idempotent third run\n'
 
-cp "$pass_dir/.pgpass" "$pass_dir/old.pgpass"
-chown pgtest:pgtest "$pass_dir/old.pgpass"
-declare -A verifier_before
-for account in engine_migrate engine_runtime engine_inbox engine_backup; do
-  verifier_before[$account]=$(printf "SELECT rolpassword FROM pg_authid WHERE rolname = '$account';\n" | psql_local)
-done
-cp "$vars_file" "$work/pre-rotation-vars.json"
-python3 - "$vars_file" "$pass_dir/.pgpass" <<'PY' || fail 'could not rotate test verifier'
-import base64, hashlib, hmac, json, pathlib, secrets, sys
-path = pathlib.Path(sys.argv[1])
-data = json.loads(path.read_text())
-password = secrets.token_urlsafe(24)
-salt = secrets.token_bytes(16)
-salted = hashlib.pbkdf2_hmac('sha256', password.encode(), salt, 4096)
-enc = lambda value: base64.b64encode(value).decode()
-stored = hashlib.sha256(hmac.new(salted, b'Client Key', 'sha256').digest()).digest()
-server = hmac.new(salted, b'Server Key', 'sha256').digest()
-data['engineserv_database_verifiers']['engine_inbox'] = f'SCRAM-SHA-256$4096:{enc(salt)}${enc(stored)}:{enc(server)}'
-path.write_text(json.dumps(data))
-pgpass = pathlib.Path(sys.argv[2])
-pgpass.write_text(''.join(line if ':engine_inbox:' not in line else '127.0.0.1:5432:engine:engine_inbox:' + password + '\n' for line in pgpass.read_text().splitlines(keepends=True)))
-PY
-chmod 0600 "$vars_file" "$pass_dir/.pgpass"
-play role "$work/rotate.log" pgtest || fail 'verifier rotation failed'
-expect_recap "$work/rotate.log" 'changed=[1-9][0-9]*.*failed=0' 'verifier rotation reported no change'
-[[ $(psql_tcp engine_inbox) == 1 ]] || fail 'rotated login refused new password'
-if psql_tcp engine_inbox old.pgpass >"$work/old-refused.log" 2>&1; then fail 'rotated login accepted its old password'; fi
-expect_failure "$work/old-refused.log" 'FATAL:  password authentication failed for user "engine_inbox"'
-for account in engine_migrate engine_runtime engine_backup; do
-  [[ $(printf "SELECT rolpassword FROM pg_authid WHERE rolname = '$account';\n" | psql_local) == "${verifier_before[$account]}" ]] || fail "$account verifier changed during inbox rotation"
-done
-[[ $(printf "SELECT rolpassword FROM pg_authid WHERE rolname = 'engine_inbox';\n" | psql_local) != "${verifier_before[engine_inbox]}" ]] || fail 'inbox verifier did not rotate'
-printf 'PASS 20 one login rotated\n'
-
-as_user podman logs engineserv-postgres >"$work/container.log" 2>&1
-as_user journalctl --user -u engineserv-postgres.service --no-pager >"$work/journal.log" 2>&1
-python3 - "$vars_file" "$work/pre-rotation-vars.json" "${play_logs[@]}" "$work/container.log" "$work/journal.log" <<'PY' || fail 'database verifier or test password leaked'
-import json, pathlib, sys
-values = list(json.loads(pathlib.Path(sys.argv[1]).read_text())['engineserv_database_verifiers'].values())
-values += list(json.loads(pathlib.Path(sys.argv[2]).read_text())['engineserv_database_verifiers'].values())
-values.append('engineserv-golden-vector-2026')
-for name in sys.argv[3:]:
-    text = pathlib.Path(name).read_text()
-    assert not any(value in text for value in values), name
-PY
-printf 'PASS 21 no verifier or test password in logs\n'
-
 pod_address=$(as_user podman exec engineserv-postgres cat /proc/net/fib_trie | python3 -c 'import re,sys; text=sys.stdin.read(); addresses=re.findall(r"\|-- (\d+\.\d+\.\d+\.\d+)\n\s*/32 host LOCAL",text); print(next(a for a in addresses if not a.startswith("127.")))')
-if as_user podman run --rm --pod engineserv "$image" psql -X -A -t -w -h "$pod_address" -p 5432 -U engine_runtime -d engine -c 'select 1' >"$work/nonloopback.log" 2>&1; then fail 'pod non-loopback address accepted PostgreSQL'; fi
+if as_user podman run --rm --pod engineserv "$image" psql -X -A -t -w -h "$pod_address" -p 5432 -U postgres -d postgres -c 'select 1' >"$work/nonloopback.log" 2>&1; then fail 'pod non-loopback address accepted PostgreSQL'; fi
 expect_failure "$work/nonloopback.log" "connection to server at \"$pod_address\", port 5432 failed: Connection refused"
 printf 'PASS 22 pod non-loopback address refused\n'
 
@@ -293,15 +249,97 @@ listener_pid=
 play listeners-verify "$work/good-listener.log" pgtest || fail 'allowed listeners were refused'
 printf 'PASS 23 foreign listener refused\n'
 
-printf 'ALTER ROLE engine_backup CREATEDB;\n' | psql_local >"$work/alter.log"
-if play postgres-verify "$work/createdb.log" pgtest; then fail 'CREATEDB drift was accepted'; fi
-expect_failure "$work/createdb.log" 'engineserv: login engine_backup has rolcreatedb'
-printf 'ALTER ROLE engine_backup NOCREATEDB;\nDROP EXTENSION vector;\n' | psql_local -d engine >"$work/drift-reset.log"
-if play postgres-verify "$work/no-vector.log" pgtest; then fail 'missing vector was accepted'; fi
-expect_failure "$work/no-vector.log" 'engineserv: the vector extension in engine is not version 0.8.7'
-printf 'PASS 24 PostgreSQL verify catches drift\n'
+# From here the cluster holds what the engine left: its database, four logins, the
+# vector extension and the old access line, beside a decoy that must survive every run.
+build_old_state
+build_decoy
+[[ $(engine_hba_rows) == 1 ]] || fail 'the old access line is not in place'
 
-play role "$work/repaired.log" pgtest || fail 'vector repair failed'
-[[ $(printf "SELECT extversion FROM pg_extension WHERE extname='vector';\n" | psql_local -d engine) == 0.8.7 ]] || fail 'vector repair did not restore 0.8.7'
-printf 'PASS 25 vector repair\n'
+# C5: without the variable the role refuses, names the database and the dump step, and changes nothing.
+if play role "$work/retired-refused.log" pgtest -e "$retired_engine"; then fail 'retired database was dropped without the variable'; fi
+expect_failure "$work/retired-refused.log" 'engineserv: retired databases still exist: engine; take the final dump first, then rerun with -e engineserv_drop_retired_databases=true'
+expect_old_state 'refusal'
+expect_decoy 'refusal'
+printf 'PASS 26 retired database refused without the variable\n'
+
+# C13: a held connection stops the drop, and the logins stay because the database did.
+as_user podman exec -u postgres engineserv-postgres psql -X -A -t -d engine -c 'SELECT pg_sleep(600)' >"$work/held.log" 2>&1 &
+held_pid=$!
+for _ in $(seq 1 30); do
+  [[ $(sql "SELECT count(*) FROM pg_stat_activity WHERE datname = 'engine' AND query LIKE '%pg_sleep%';") == 1 ]] && break
+  sleep 1
+done
+[[ $(sql "SELECT count(*) FROM pg_stat_activity WHERE datname = 'engine' AND query LIKE '%pg_sleep%';") == 1 ]] || fail 'the held connection did not start'
+if play role "$work/held-refused.log" pgtest -e "$retired_engine" -e "$drop_databases"; then fail 'a database with a held connection was dropped'; fi
+expect_failure "$work/held-refused.log" 'database "engine" is being accessed by other users'
+sql "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = 'engine' AND query LIKE '%pg_sleep%';" >"$work/held-end.log"
+wait "$held_pid" || true
+held_pid=
+expect_old_state 'held connection'
+expect_decoy 'held connection'
+printf 'PASS 27 held connection stops the drop\n'
+
+# C8: check mode reports each drop and makes none.
+play role "$work/check-retired.log" pgtest -e "$retired_engine" -e "$drop_databases" --check || fail 'retired check-mode run failed'
+python3 - "$work/check-retired.log" <<'PY' || fail 'retired check-mode messages differ'
+import pathlib, re, sys
+output = pathlib.Path(sys.argv[1]).read_text()
+actual = re.findall(r'"msg": "(Would drop [^"\n]+)"', output)
+expected = ['Would drop database engine'] + [f'Would drop login {name}' for name in ('engine_migrate', 'engine_runtime', 'engine_inbox', 'engine_backup')]
+assert actual == expected, (actual, expected)
+assert re.search(r'localhost\s+:.*changed=[1-9]', output)
+PY
+expect_old_state 'check mode'
+expect_decoy 'check mode'
+printf 'PASS 28 check mode reports the drops and makes none\n'
+
+# C6: with the variable the database and the four logins go, the decoy stays and the access line is gone.
+play role "$work/retire.log" pgtest -e "$retired_engine" -e "$drop_databases" || fail 'retirement run failed'
+expect_recap "$work/retire.log" 'changed=[1-9][0-9]*.*failed=0' 'retirement reported no change'
+database_exists engine && fail 'database engine survived the drop'
+for name in "${engine_logins[@]}"; do if login_exists "$name"; then fail "login $name survived the drop"; fi; done
+expect_decoy 'retirement'
+[[ $(engine_hba_rows) == 0 ]] || fail 'pg_hba_file_rules still names engine'
+play postgres-verify "$work/verify-retired.log" pgtest -e "$retired_engine" || fail 'verify failed after the retirement'
+play role "$work/retire-again.log" pgtest -e "$retired_engine" -e "$drop_databases" || fail 'second retirement run failed'
+expect_recap "$work/retire-again.log" 'changed=0.*failed=0' 'second retirement run changed'
+printf 'PASS 29 retirement drops the engine and keeps the decoy\n'
+
+# C9: names that could touch anything else fail before the role changes anything.
+hba_before=$(sha256sum /home/pgtest/.config/engineserv/pg_hba.conf)
+active_before=$(as_user systemctl --user show -p ActiveEnterTimestamp --value engineserv-pod.service)
+for bad in '{"engineserv_retired_databases":["postgres"]}|retired database postgres is not allowed' \
+  '{"engineserv_retired_databases":["template1"]}|retired database template1 is not allowed' \
+  '{"engineserv_retired_databases":["Bad-Name"]}|retired database Bad-Name is not allowed' \
+  '{"engineserv_retired_logins":["postgres"]}|retired login postgres is not allowed'; do
+  if play role "$work/bad-name.log" pgtest -e "${bad%%|*}" -e "$drop_databases"; then fail "${bad%%|*} was accepted"; fi
+  expect_failure "$work/bad-name.log" "engineserv: ${bad##*|}"
+  [[ $(sha256sum /home/pgtest/.config/engineserv/pg_hba.conf) == "$hba_before" ]] || fail 'a refused name changed pg_hba.conf'
+  [[ $(as_user systemctl --user show -p ActiveEnterTimestamp --value engineserv-pod.service) == "$active_before" ]] || fail 'a refused name restarted the pod'
+done
+database_exists postgres || fail 'database postgres is gone'
+login_exists postgres || fail 'login postgres is gone'
+expect_decoy 'bad names'
+printf 'PASS 30 unsafe retired names refused before any change\n'
+
+# C11: a retired login that exists makes the verify play fail, naming it.
+sql 'CREATE ROLE engine_runtime LOGIN;' >"$work/stray-login.log"
+if play postgres-verify "$work/verify-stray.log" pgtest -e "$retired_engine"; then fail 'verify accepted a retired login'; fi
+expect_failure "$work/verify-stray.log" 'engineserv: retired login engine_runtime still exists'
+printf 'PASS 31 verify refuses a retired login\n'
+
+# C12: old logins without the database are dropped with no variable.
+sql 'CREATE ROLE engine_migrate LOGIN; CREATE ROLE engine_inbox LOGIN; CREATE ROLE engine_backup LOGIN;' >"$work/old-logins.log"
+play role "$work/logins-only.log" pgtest -e "$retired_logins_only" || fail 'dropping leftover logins failed'
+expect_recap "$work/logins-only.log" 'changed=[1-9][0-9]*.*failed=0' 'leftover logins reported no change'
+for name in "${engine_logins[@]}"; do if login_exists "$name"; then fail "leftover login $name survived"; fi; done
+play postgres-verify "$work/verify-logins.log" pgtest -e "$retired_engine" || fail 'verify failed after the leftover logins went'
+printf 'PASS 32 leftover logins dropped without the variable\n'
+
+# C14: the decoy is dropped when it is named, and only then.
+play role "$work/retire-keepme.log" pgtest -e "$retired_keepme" -e "$drop_databases" || fail 'dropping the named decoy failed'
+if database_exists keepme; then fail 'database keepme survived when named'; fi
+if login_exists keepme_owner; then fail 'login keepme_owner survived when named'; fi
+database_exists postgres || fail 'database postgres is gone'
+printf 'PASS 33 only the named databases and logins are dropped\n'
 printf 'engineserv-postgres driver: all cases passed\n'

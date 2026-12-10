@@ -44,7 +44,7 @@ def render(tmp_path: Path, filename: str) -> str:
     return output.read_text()
 
 
-def test_hba_allows_only_the_four_logins(tmp_path: Path) -> None:
+def test_hba_allows_only_the_local_superuser(tmp_path: Path) -> None:
     rendered = render(tmp_path, "pg_hba.conf.j2")
     assert (
         rendered.splitlines()[0]
@@ -54,9 +54,9 @@ def test_hba_allows_only_the_four_logins(tmp_path: Path) -> None:
         line for line in rendered.splitlines() if line and not line.startswith("#")
     ] == [
         "local all postgres peer",
-        "host engine engine_migrate,engine_runtime,engine_inbox,engine_backup 127.0.0.1/32 scram-sha-256",
     ]
     assert "::1" not in rendered
+    assert "engine" not in rendered.split("\n", 1)[1]
 
 
 def test_pod_and_container_boundary(tmp_path: Path) -> None:
@@ -71,6 +71,7 @@ def test_pod_and_container_boundary(tmp_path: Path) -> None:
     assert [line for line in pod.splitlines() if line.startswith("Network=")] == [
         "Network=pasta:--host-lo-to-ns-lo"
     ]
+    assert "Description=EngineServ's PostgreSQL pod" in pod.splitlines()
     assert "podman-boot-cleanup" not in pod
     assert "PublishPort=" not in container and "UserNS=" not in container
     assert "-c hba_file=/etc/postgresql/pg_hba.conf" in container

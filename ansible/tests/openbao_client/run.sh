@@ -38,6 +38,7 @@ if compgen -G '/run/openbao-credential-check.*' >/dev/null; then
 fi
 credential_paths=(/etc/credstore.encrypted/credsvc-role-id /etc/credstore.encrypted/credsvc-secret-id
   /etc/credstore.encrypted/credtwo-role-id /etc/credstore.encrypted/credtwo-secret-id
+  /etc/credstore.encrypted/credsvc-two-role-id /etc/credstore.encrypted/credsvc-two-secret-id
   /usr/local/libexec/openbao-credential-check)
 for path in "${credential_paths[@]}"; do
   if [[ -e $path || -L $path ]]; then fail "$path already exists"; fi
@@ -1351,7 +1352,38 @@ play_fails missing-approle credential 'the AppRole nosuchsvc must exist before i
 [[ ! -e /etc/credstore.encrypted/nosuchsvc-role-id && ! -e /etc/credstore.encrypted/nosuchsvc-secret-id ]] || fail 'missing AppRole must create no credential'
 play_fails unsafe-approle credential 'openbao_config_credential_approle must match ^[a-z][a-z0-9-]*$' -e openbao_config_credential_approle=Bad_Name
 
-rm -- "${credential_paths[@]}"
+# Removal keeps the exact names it was given: credsvc must not take credsvc-two.
+for part in role-id secret-id; do
+  cp -p "/etc/credstore.encrypted/credtwo-$part" "/etc/credstore.encrypted/credsvc-two-$part"
+done
+credential_listing() { sha256sum /etc/credstore.encrypted/* | sort; }
+listing_before=$(credential_listing)
+play credential-absent --check
+credential_message "$last_play_log" 'changed: [localhost]'
+[[ $(credential_listing) == "$listing_before" ]] || fail 'check mode must remove nothing'
+for part in role-id secret-id; do
+  [[ -e /etc/credstore.encrypted/credsvc-$part ]] || fail "check mode must keep credsvc-$part"
+done
+two_before=$(sha256sum /etc/credstore.encrypted/credsvc-two-* | sort)
+play credential-absent
+credential_message "$last_play_log" 'changed: [localhost]'
+for part in role-id secret-id; do
+  [[ ! -e /etc/credstore.encrypted/credsvc-$part && ! -L /etc/credstore.encrypted/credsvc-$part ]] || fail "credsvc-$part must be removed"
+done
+[[ $(sha256sum /etc/credstore.encrypted/credsvc-two-* | sort) == "$two_before" ]] || fail 'credsvc-two files must be untouched'
+[[ -e /etc/credstore.encrypted/credtwo-role-id && -e /etc/credstore.encrypted/credtwo-secret-id ]] || fail 'credtwo files must be untouched'
+play credential-absent
+grep -Eq 'localhost +:.*changed=0' "$last_play_log" || fail 'a second removal must report changed=false'
+if grep -Fq 'changed: [localhost]' "$last_play_log"; then fail 'a second removal must report no change'; fi
+# Names that are not plain AppRole names are refused before any file is touched.
+listing_before=$(credential_listing)
+for bad in ../credsvc Credsvc 'credsvc-two*'; do
+  play_fails absent-bad-name credential-absent 'openbao_config_credential_approle must match ^[a-z][a-z0-9-]*$' -e "openbao_config_credential_approle=$bad"
+  [[ $(credential_listing) == "$listing_before" ]] || fail "refusing $bad must leave the credential folder unchanged"
+done
+[[ ! -e /etc/credsvc-role-id ]] || fail 'a path outside the credential folder must not be made or touched'
+
+rm -f -- "${credential_paths[@]}"
 undo_systemd_run_standin
 play config
 stop_proxy

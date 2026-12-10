@@ -143,12 +143,12 @@ switch ($Command) {
         }
     }
     'startvm' {
+        $attempts = Get-NextCount -Name 'attempts'
         if ($scenario -eq 'parallel-start') { Wait-ForParallelPeers -Operation 'start' }
         if ($scenario -eq 'slow-status-start' -or ($scenario -eq 'hung-start' -and $VmName -eq 'hub')) {
             Start-Sleep -Seconds 5
         }
 
-        $attempts = Get-NextCount -Name 'attempts'
         if ($scenario -eq 'start-locked' -and $VmName -eq 'hub' -and $attempts -le 2) {
             [Console]::Error.WriteLine("VBoxManage.exe: error: The machine '$VmName' is already locked by a session")
             exit 1

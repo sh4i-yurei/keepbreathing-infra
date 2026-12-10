@@ -234,7 +234,7 @@ Describe 'VM autostart module' {
         $delayAction = { param($Seconds) $delays.Add($Seconds) }.GetNewClosure()
         $message = $null
 
-        try { Start-ManagedVms -Config $single -VBoxManagePath $fakeVBoxManage -DelayAction $delayAction | Out-Null }
+        try { Start-ManagedVms -Config $single -VBoxManagePath $fakeVBoxManage -DelayAction $delayAction -ElapsedSecondsAction { 0 } | Out-Null }
         catch { $message = $_.Exception.Message }
 
         $log = @(Get-Content -LiteralPath (Join-Path $script:fakeRoot 'hub.log'))
@@ -253,7 +253,7 @@ Describe 'VM autostart module' {
     It 'continues starting another VM after one start call times out' {
         $env:VM_AUTOSTART_SCENARIO = 'hung-start'
         $single = $script:config.Clone(); $single.ManagedVms = @('hub', 'AlmaServ')
-        $single.StartCallTimeoutSeconds = 0.2
+        $single.StartCallTimeoutSeconds = 3
         $message = $null
 
         try { Start-ManagedVms -Config $single -VBoxManagePath $fakeVBoxManage -DelayAction {} | Out-Null }
@@ -261,6 +261,7 @@ Describe 'VM autostart module' {
 
         $hubLog = @(Get-Content -LiteralPath (Join-Path $script:fakeRoot 'hub.log'))
         @($hubLog | Where-Object { $_ -eq 'startvm hub --type headless' }).Count | Should Be 1
+        (@(Get-Content -LiteralPath (Join-Path $script:fakeRoot 'hub.attempts.count') -ErrorAction SilentlyContinue) -join '') | Should Be '1'
         (Test-Path -LiteralPath (Join-Path $script:fakeRoot 'AlmaServ.started')) | Should Be $true
         $message | Should Match 'VBoxManage could not start: hub'
         $message | Should Match 'hub.*timed out'
@@ -272,7 +273,7 @@ Describe 'VM autostart module' {
         $single.StartTimeoutSeconds = 10
         $message = $null
 
-        try { Start-ManagedVms -Config $single -VBoxManagePath $fakeVBoxManage -DelayAction {} | Out-Null }
+        try { Start-ManagedVms -Config $single -VBoxManagePath $fakeVBoxManage -DelayAction {} -ElapsedSecondsAction { 0 } | Out-Null }
         catch { $message = $_.Exception.Message }
 
         $message | Should Match 'hub.*Fake permanent failure for ''hub'''

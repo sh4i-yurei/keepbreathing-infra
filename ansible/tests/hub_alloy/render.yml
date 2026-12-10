@@ -1,0 +1,16 @@
+---
+- name: Render the hub Alloy journal pipeline locally
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    ansible_become: false
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+  vars_files:
+    - ../../roles/hub/defaults/main.yml
+  tasks:
+    - name: Render Alloy configuration
+      ansible.builtin.template:
+        src: "{{ hub_alloy_template }}"
+        dest: "{{ hub_alloy_output }}"
+        mode: "0644"

@@ -1463,5 +1463,8 @@ jobs:
           cache: pip
           cache-dependency-path: requirements.txt
       - run: pip install -r ../requirements.txt
+      - run: sudo apt-get update && sudo apt-get install -y systemd-journal-remote
+      - run: python3 tests/hub_alloy/check.py
+      - run: python3 tests/hub_alloy/self-test.py
       - run: bash tests/hub_rules/check.sh
       - run: bash tests/hub_rules/self-test.sh

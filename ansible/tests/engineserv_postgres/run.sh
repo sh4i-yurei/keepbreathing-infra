@@ -303,6 +303,9 @@ expect_decoy 'retirement'
 play postgres-verify "$work/verify-retired.log" pgtest -e "$retired_engine" || fail 'verify failed after the retirement'
 play role "$work/retire-again.log" pgtest -e "$retired_engine" -e "$drop_databases" || fail 'second retirement run failed'
 expect_recap "$work/retire-again.log" 'changed=0.*failed=0' 'second retirement run changed'
+# A routine run after the retirement keeps the names on the list, gives no variable and finds nothing to drop.
+play role "$work/retire-routine.log" pgtest -e "$retired_engine" || fail 'routine run after the retirement failed'
+expect_recap "$work/retire-routine.log" 'changed=0.*failed=0' 'routine run after the retirement changed'
 printf 'PASS 29 retirement drops the engine and keeps the decoy\n'
 
 # C9: names that could touch anything else fail before the role changes anything.

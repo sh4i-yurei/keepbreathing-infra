@@ -62,6 +62,8 @@
 # AlertmanagerClusterFailedToSendAlerts expressions, changed to keep receiver_name (OpenBao on the
 # hub decisions 29 and 40). critical goes to pages and warning to the ticket receiver in
 # Alertmanager's routing, except failed sends to the ticket receiver, which go to ntfy's tickets topic.
+# NodeClockSkewDetected is removed: it reads node_timex_offset_seconds, which is always 0 under
+# chrony, so it can never fire. HostClockDrift in rules.yml replaces it.
 - name: prometheus-setup | Write the mixins' alert rules
   ansible.builtin.copy:
     src: "{{ item }}"

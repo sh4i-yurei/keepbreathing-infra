@@ -167,26 +167,6 @@ groups:
       node_textfile_scrape_error{job="node"} == 1
     labels:
       severity: warning
-  - alert: NodeClockSkewDetected
-    annotations:
-      description: Clock at {{ $labels.instance }} is out of sync by more than 0.05s.
-        Ensure NTP is configured correctly on this host.
-      summary: Clock skew detected.
-    expr: |
-      (
-        node_timex_offset_seconds{job="node"} > 0.05
-      and
-        deriv(node_timex_offset_seconds{job="node"}[5m]) >= 0
-      )
-      or
-      (
-        node_timex_offset_seconds{job="node"} < -0.05
-      and
-        deriv(node_timex_offset_seconds{job="node"}[5m]) <= 0
-      )
-    for: 10m
-    labels:
-      severity: warning
   - alert: NodeClockNotSynchronising
     annotations:
       description: Clock at {{ $labels.instance }} is not synchronising. Ensure NTP

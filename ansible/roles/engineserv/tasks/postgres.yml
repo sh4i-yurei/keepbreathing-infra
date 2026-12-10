@@ -238,201 +238,92 @@
       {{ engineserv_postgres_entry is not none and
          (not ansible_check_mode or engineserv_pod_was_active | default(false)) }}
 
-- name: Read the configured logins' stored verifiers
+- name: Read which retired databases exist
   ansible.builtin.command:
-    argv: [podman, exec, -i, -u, postgres, engineserv-postgres, psql, -X, -A, -t, -v, ON_ERROR_STOP=1]
-    stdin: "SELECT rolpassword FROM pg_authid WHERE rolname = '{{ item }}';"
+    argv: [podman, exec, -i, -u, postgres, engineserv-postgres, psql, -X, -A, -t, -v, ON_ERROR_STOP=1, -v, "dbname={{ item }}"]
+    stdin: "SELECT datname FROM pg_database WHERE datname = :'dbname';"
   become: true
   become_user: "{{ engineserv_container_user }}"
   environment:
     XDG_RUNTIME_DIR: "/run/user/{{ engineserv_postgres_entry[1] }}"
-  loop: [engine_migrate, engine_runtime, engine_inbox, engine_backup]
-  loop_control:
-    label: "{{ item }}"
-  register: engineserv_postgres_role_reads
+  loop: "{{ engineserv_retired_databases }}"
+  register: engineserv_retired_database_reads
   check_mode: false
   changed_when: false
-  no_log: true
   when: engineserv_postgres_can_query
 
-- name: Predict missing PostgreSQL logins
-  ansible.builtin.debug:
-    msg: "Would create login {{ item }}"
-  loop: [engine_migrate, engine_runtime, engine_inbox, engine_backup]
-  loop_control:
-    index_var: engineserv_login_index
-    label: "{{ item }}"
-  changed_when: true
-  when: >-
-    ansible_check_mode and engineserv_postgres_entry is not none and
-    (not engineserv_postgres_can_query or
-     engineserv_postgres_role_reads.results[engineserv_login_index].stdout | default('') == '')
-
-- name: Find PostgreSQL logins whose verifier would change
+- name: Record which retired databases exist
   ansible.builtin.set_fact:
-    engineserv_changed_verifier_names: >-
-      {{ (engineserv_changed_verifier_names | default([])) +
-         ([item] if engineserv_postgres_role_reads.results[engineserv_login_index].stdout | default('') != '' and
-                    engineserv_postgres_role_reads.results[engineserv_login_index].stdout != engineserv_database_verifiers[item]
-           else []) }}
-  loop: [engine_migrate, engine_runtime, engine_inbox, engine_backup]
-  loop_control:
-    index_var: engineserv_login_index
-    label: "{{ item }}"
-  no_log: true
-  when: >-
-    ansible_check_mode and engineserv_postgres_entry is not none and engineserv_postgres_can_query and
-    engineserv_postgres_role_reads.results[engineserv_login_index].stdout | default('') != ''
+    engineserv_retired_databases_present: >-
+      {{ engineserv_retired_database_reads.results | default([])
+         | selectattr('stdout', 'defined') | rejectattr('stdout', 'equalto', '')
+         | map(attribute='item') | list }}
 
-- name: Predict changed PostgreSQL login verifiers
-  ansible.builtin.debug:
-    msg: "Would set the password of login {{ item }}"
-  loop: "{{ engineserv_changed_verifier_names | default([]) }}"
-  loop_control:
-    label: "{{ item }}"
-  changed_when: true
+- name: Refuse to leave retired databases without permission to drop them
+  ansible.builtin.fail:
+    msg: >-
+      engineserv: retired databases still exist: {{ engineserv_retired_databases_present | join(', ') }};
+      take the final dump first, then rerun with -e engineserv_drop_retired_databases=true
+  when: engineserv_retired_databases_present | length > 0 and not (engineserv_drop_retired_databases | bool)
 
-- name: Create missing PostgreSQL logins from their verifiers
+- name: Read which retired logins exist
   ansible.builtin.command:
-    argv: [podman, exec, -i, -u, postgres, engineserv-postgres, psql, -X, -A, -t, -v, ON_ERROR_STOP=1]
-    stdin: "CREATE ROLE {{ item }} LOGIN PASSWORD '{{ engineserv_database_verifiers[item] }}';"
+    argv: [podman, exec, -i, -u, postgres, engineserv-postgres, psql, -X, -A, -t, -v, ON_ERROR_STOP=1, -v, "rolename={{ item }}"]
+    stdin: "SELECT rolname FROM pg_roles WHERE rolname = :'rolename';"
   become: true
   become_user: "{{ engineserv_container_user }}"
   environment:
     XDG_RUNTIME_DIR: "/run/user/{{ engineserv_postgres_entry[1] }}"
-  loop: [engine_migrate, engine_runtime, engine_inbox, engine_backup]
-  loop_control:
-    index_var: engineserv_login_index
-    label: "{{ item }}"
-  changed_when: true
-  no_log: true
-  when: >-
-    not ansible_check_mode and
-    engineserv_postgres_role_reads.results[engineserv_login_index].stdout == ''
-
-- name: Update changed PostgreSQL login verifiers
-  ansible.builtin.command:
-    argv: [podman, exec, -i, -u, postgres, engineserv-postgres, psql, -X, -A, -t, -v, ON_ERROR_STOP=1]
-    stdin: "ALTER ROLE {{ item }} PASSWORD '{{ engineserv_database_verifiers[item] }}';"
-  become: true
-  become_user: "{{ engineserv_container_user }}"
-  environment:
-    XDG_RUNTIME_DIR: "/run/user/{{ engineserv_postgres_entry[1] }}"
-  loop: [engine_migrate, engine_runtime, engine_inbox, engine_backup]
-  loop_control:
-    index_var: engineserv_login_index
-    label: "{{ item }}"
-  changed_when: true
-  no_log: true
-  when: >-
-    not ansible_check_mode and
-    engineserv_postgres_role_reads.results[engineserv_login_index].stdout != '' and
-    engineserv_postgres_role_reads.results[engineserv_login_index].stdout != engineserv_database_verifiers[item]
-
-- name: Read EngineServ's database ownership
-  ansible.builtin.command:
-    argv: [podman, exec, -i, -u, postgres, engineserv-postgres, psql, -X, -A, -t, -v, ON_ERROR_STOP=1]
-    stdin: "SELECT pg_get_userbyid(datdba) FROM pg_database WHERE datname = 'engine';"
-  become: true
-  become_user: "{{ engineserv_container_user }}"
-  environment:
-    XDG_RUNTIME_DIR: "/run/user/{{ engineserv_postgres_entry[1] }}"
-  register: engineserv_postgres_db_before
+  loop: "{{ engineserv_retired_logins }}"
+  register: engineserv_retired_login_reads
   check_mode: false
   changed_when: false
   when: engineserv_postgres_can_query
 
-- name: Predict EngineServ's database
+- name: Record which retired logins exist
+  ansible.builtin.set_fact:
+    engineserv_retired_logins_present: >-
+      {{ engineserv_retired_login_reads.results | default([])
+         | selectattr('stdout', 'defined') | rejectattr('stdout', 'equalto', '')
+         | map(attribute='item') | list }}
+
+- name: Predict dropping the retired databases
   ansible.builtin.debug:
-    msg: Would create the database engine owned by engine_migrate
+    msg: "Would drop database {{ item }}"
   changed_when: true
-  when: >-
-    ansible_check_mode and engineserv_postgres_entry is not none and
-    (not engineserv_postgres_can_query or
-    engineserv_postgres_db_before.stdout | default('') == '')
+  loop: "{{ engineserv_retired_databases_present }}"
+  when: ansible_check_mode
 
-- name: Create EngineServ's database
-  ansible.builtin.command:
-    argv: [podman, exec, -i, -u, postgres, engineserv-postgres, psql, -X, -A, -t, -v, ON_ERROR_STOP=1]
-    stdin: CREATE DATABASE engine OWNER engine_migrate;
-  become: true
-  become_user: "{{ engineserv_container_user }}"
-  environment:
-    XDG_RUNTIME_DIR: "/run/user/{{ engineserv_postgres_entry[1] }}"
-  changed_when: true
-  when: not ansible_check_mode and engineserv_postgres_db_before.stdout == ''
-
-- name: Read EngineServ's database CONNECT grants
-  ansible.builtin.command:
-    argv: [podman, exec, -i, -u, postgres, engineserv-postgres, psql, -X, -A, -t, -v, ON_ERROR_STOP=1]
-    stdin: >-
-      SELECT NOT EXISTS (
-        SELECT 1 FROM pg_database d,
-        LATERAL aclexplode(COALESCE(d.datacl, acldefault('d', d.datdba))) a
-        WHERE d.datname = 'engine' AND a.grantee = 0 AND a.privilege_type = 'CONNECT'
-      ) AND has_database_privilege('engine_migrate', 'engine', 'CONNECT')
-      AND has_database_privilege('engine_runtime', 'engine', 'CONNECT')
-      AND has_database_privilege('engine_inbox', 'engine', 'CONNECT')
-      AND has_database_privilege('engine_backup', 'engine', 'CONNECT');
-  become: true
-  become_user: "{{ engineserv_container_user }}"
-  environment:
-    XDG_RUNTIME_DIR: "/run/user/{{ engineserv_postgres_entry[1] }}"
-  register: engineserv_postgres_grants_before
-  check_mode: false
-  changed_when: false
-  when: >-
-    engineserv_postgres_can_query and
-    (not ansible_check_mode or
-     (engineserv_postgres_db_before.stdout | default('') != '' and
-      (engineserv_postgres_role_reads.results | selectattr('stdout', 'defined') | list | length) == 4 and
-      (engineserv_postgres_role_reads.results | selectattr('stdout', 'equalto', '') | list | length) == 0))
-
-- name: Predict EngineServ's database CONNECT grants
+- name: Predict dropping the retired logins
   ansible.builtin.debug:
-    msg: Would grant CONNECT on engine to the four logins only
+    msg: "Would drop login {{ item }}"
   changed_when: true
-  when: ansible_check_mode and engineserv_postgres_entry is not none and engineserv_postgres_grants_before.stdout | default('') != 't'
+  loop: "{{ engineserv_retired_logins_present }}"
+  when: ansible_check_mode
 
-- name: Set EngineServ's database CONNECT grants
+# DROP DATABASE has no FORCE, so a database that still has a session fails and nothing after it
+# runs. The login drops wait for every database drop to succeed, because a login that owns a
+# database cannot be dropped.
+- name: Drop the retired databases
   ansible.builtin.command:
-    argv: [podman, exec, -i, -u, postgres, engineserv-postgres, psql, -X, -A, -t, -v, ON_ERROR_STOP=1]
-    stdin: >-
-      REVOKE CONNECT ON DATABASE engine FROM PUBLIC;
-      GRANT CONNECT ON DATABASE engine TO engine_migrate, engine_runtime, engine_inbox, engine_backup;
+    argv: [podman, exec, -i, -u, postgres, engineserv-postgres, psql, -X, -A, -t, -v, ON_ERROR_STOP=1, -v, "dbname={{ item }}"]
+    stdin: 'DROP DATABASE :"dbname";'
   become: true
   become_user: "{{ engineserv_container_user }}"
   environment:
     XDG_RUNTIME_DIR: "/run/user/{{ engineserv_postgres_entry[1] }}"
+  loop: "{{ engineserv_retired_databases_present }}"
+  when: not ansible_check_mode
   changed_when: true
-  when: not ansible_check_mode and engineserv_postgres_grants_before.stdout != 't'
 
-- name: Read EngineServ's vector extension version
+- name: Drop the retired logins
   ansible.builtin.command:
-    argv: [podman, exec, -i, -u, postgres, engineserv-postgres, psql, -X, -A, -t, -v, ON_ERROR_STOP=1, -d, engine]
-    stdin: "SELECT extversion FROM pg_extension WHERE extname = 'vector';"
+    argv: [podman, exec, -i, -u, postgres, engineserv-postgres, psql, -X, -A, -t, -v, ON_ERROR_STOP=1, -v, "rolename={{ item }}"]
+    stdin: 'DROP ROLE :"rolename";'
   become: true
   become_user: "{{ engineserv_container_user }}"
   environment:
     XDG_RUNTIME_DIR: "/run/user/{{ engineserv_postgres_entry[1] }}"
-  register: engineserv_postgres_vector_before
-  check_mode: false
-  changed_when: false
-  when: engineserv_postgres_can_query and (not ansible_check_mode or engineserv_postgres_db_before.stdout | default('') != '')
-
-- name: Predict EngineServ's vector extension
-  ansible.builtin.debug:
-    msg: Would create the vector extension in engine
+  loop: "{{ engineserv_retired_logins_present }}"
+  when: not ansible_check_mode
   changed_when: true
-  when: ansible_check_mode and engineserv_postgres_entry is not none and engineserv_postgres_vector_before.stdout | default('') == ''
-
-- name: Create EngineServ's vector extension
-  ansible.builtin.command:
-    argv: [podman, exec, -i, -u, postgres, engineserv-postgres, psql, -X, -A, -t, -v, ON_ERROR_STOP=1, -d, engine]
-    stdin: CREATE EXTENSION vector;
-  become: true
-  become_user: "{{ engineserv_container_user }}"
-  environment:
-    XDG_RUNTIME_DIR: "/run/user/{{ engineserv_postgres_entry[1] }}"
-  changed_when: true
-  when: not ansible_check_mode and engineserv_postgres_vector_before.stdout == ''

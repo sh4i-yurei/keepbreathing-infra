@@ -25,6 +25,12 @@ argument_specs:
         type: str
         required: true
         no_log: true
+  systemd-credential-absent:
+    short_description: Remove one AppRole's host-key systemd credentials
+    options:
+      openbao_config_credential_approle:
+        type: str
+        required: true
   main:
     short_description: Manage what's inside OpenBao through its API, as the ansible login
     options:

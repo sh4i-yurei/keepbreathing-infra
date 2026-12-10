@@ -34,19 +34,6 @@ openbao_approles:
     account: "{{ ticket_band_user }}"
   - name: grafana
     account: "{{ hub_container_user }}"
-  # EngineServ's engine and its one-shot migration unit sign in from EngineServ's tailnet addresses
-  # only. Their secret IDs live on EngineServ as host-key systemd credentials, not on the hub.
-  - name: engine
-    files: false
-    policies: [engine-runtime, engine-github]
-    bound_cidrs: ["100.107.182.46/32", "fd7a:115c:a1e0::1331:b62f/128"]
-  - name: engine-migrate
-    files: false
-    bound_cidrs: ["100.107.182.46/32", "fd7a:115c:a1e0::1331:b62f/128"]
-# Policies that belong to no AppRole: the engine AppRole carries both, so either can be detached alone.
-openbao_policies:
-  - name: engine-runtime
-  - name: engine-github
 openbao_approle_bound_cidrs:
   - "100.95.89.6/32"
   - "fd7a:115c:a1e0::6e31:5907/128"

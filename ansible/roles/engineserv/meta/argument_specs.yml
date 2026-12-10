@@ -19,11 +19,23 @@ argument_specs:
         type: float
         required: false
         description: The maximum allowed clock offset in seconds, defaulting to 0.1.
-      engineserv_database_verifiers:
-        type: dict
-        required: true
-        no_log: true
-        description: SCRAM-SHA-256 verifiers for the four database logins.
+      engineserv_retired_databases:
+        type: list
+        elements: str
+        required: false
+        default: []
+        description: Databases left by the removed engine; dropped only with engineserv_drop_retired_databases.
+      engineserv_retired_logins:
+        type: list
+        elements: str
+        required: false
+        default: []
+        description: Logins left by the removed engine; dropped after the databases.
+      engineserv_drop_retired_databases:
+        type: bool
+        required: false
+        default: false
+        description: Permission to drop the retired databases, given only after the final dump.
       engineserv_postgres_image:
         type: str
         required: false

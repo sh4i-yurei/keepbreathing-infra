@@ -10,6 +10,8 @@ Run from an elevated PowerShell 7 session on the workstation:
 
 The installer verifies every pinned file before changing the live service. It leaves a mismatching cached file in place for inspection and deletes a mismatching fresh download. A complete second run reports `No changes required.` The manifest under the destination records the last llama.cpp build that served an embedding request. A pin change stages and validates the new build, then swaps folders while the service is stopped. If the new build fails to serve, the installer restores the recorded build and reports the failure.
 
+After a failed pin change, the manifest remains `partial`; the next run retries the requested pin change. A failed first install has no recorded served build, so its unverified folders are discarded after stopping the service and the new build is staged and checked again.
+
 The default program destination is `C:\ProgramData\keepbreathing\model-service`; model files and downloads are under `D:\model-service\models` and `D:\model-service\dl`. Use `-DestinationRoot`, `-ModelRoot`, and `-CacheRoot` to override them. `./install.ps1 -Uninstall` removes only the service and program destination, retaining the models and cache.
 
 After a pin change, check that `wms-llama-swap` is running and send a request to the `embed` role through `http://127.0.0.1:8410/v1/embeddings`. The installer itself makes that request for a new llama.cpp build. The owner's Windows checks also verify the NVIDIA profile and service behavior after restart; those checks are outside the local Pester suite.

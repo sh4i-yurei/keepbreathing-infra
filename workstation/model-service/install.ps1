@@ -176,7 +176,8 @@ foreach ($role in @('embed', 'rerank', 'gen')) {
 $manifest = if (Test-Path -LiteralPath $manifestPath) { Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json } else { $null }
 if ($manifest -and (Test-Path -LiteralPath $llamaRoot)) {
     $dirs = @(Get-ChildItem -LiteralPath $llamaRoot -Directory)
-    if (-not $manifest.LlamaServerHash -and -not (Test-Path -LiteralPath (Join-Path $llamaRoot 'current'))) {
+    if (-not $manifest.LlamaServerHash) {
+        if ($dirs.Count) { Stop-ManagedService $llamaRoot }
         foreach ($dir in $dirs) { Remove-Item -LiteralPath $dir.FullName -Recurse -Force }
     } elseif (-not (Test-Path -LiteralPath (Join-Path $llamaRoot 'current')) -or @($dirs | Where-Object Name -ne 'current').Count) { Restore-Build }
 }
@@ -187,7 +188,7 @@ $pins = @{}
 foreach ($key in @('WinSW', 'Swap', 'Llama', 'Cudart')) { $pins[$key] = @{ Name = $config.Downloads[$key].Name; Hash = $config.Downloads[$key].Hash } }
 foreach ($key in @('embed', 'rerank', 'gen')) { $pins[$key] = @{ Name = $config.Models[$key].Name; Hash = $config.Models[$key].Hash } }
 $currentPath = Join-Path $llamaRoot 'current'
-$newLlama = -not $manifest -or $manifest.Pins.Llama.Hash -ne $pins.Llama.Hash
+$newLlama = -not $manifest -or -not $manifest.LlamaServerHash -or $manifest.Pins.Llama.Hash -ne $pins.Llama.Hash
 $newSwap = -not $manifest -or $manifest.Pins.Swap.Hash -ne $pins.Swap.Hash
 $newWinSW = -not $manifest -or $manifest.Pins.WinSW.Hash -ne $pins.WinSW.Hash
 $liveYaml = Join-Path $DestinationRoot 'config.yaml'
@@ -221,7 +222,7 @@ if ($newSwap) {
 try { $null = & $ValidateAction $validationBinary $stagedConfig }
 catch { Remove-Item -LiteralPath $stagedConfig -Force; throw }
 finally { if ($validationFolder -and (Test-Path -LiteralPath $validationFolder)) { Remove-Item -LiteralPath $validationFolder -Recurse -Force } }
-if (-not $manifest) { $manifest = [pscustomobject]@{ State = 'partial'; Pins = $pins; LlamaBuild = $null; LlamaServerHash = $null; StagedServerHash = $stagedHash; SwapFolder = $null; XmlHash = $null; ConfigHash = $null } }
+if (-not $manifest) { $manifest = [pscustomobject]@{ State = 'partial'; Pins = @{}; LlamaBuild = $null; LlamaServerHash = $null; StagedServerHash = $stagedHash; SwapFolder = $null; XmlHash = $null; ConfigHash = $null } }
 $manifest.State = 'partial'; $manifest.StagedServerHash = $stagedHash
 Save-Manifest $manifest
 $registered = (& $ServiceQueryAction $service) -ne 'Absent'

@@ -37,7 +37,7 @@ function New-ModelFixture {
     $config = @{ Downloads = $downloads; Models = $modelData; Groups = @{ 'on-demand' = @{ Swap = $false; Exclusive = $false; Persistent = $false; Members = @('embed', 'rerank', 'gen') } }; HealthCheckTimeout = 120; ListenPort = 8410; StartPort = 5800 }
     $configPath = Join-Path $CaseRoot 'config.psd1'
     Write-FixtureConfig $configPath $config
-    $state = @{ Events = [Collections.Generic.List[string]]::new(); Service = 'Absent'; FailEmbed = $false; BadVector = $false; FailValidate = $false; FailVersion = $false; RenameFailures = @{}; EmbedCalls = 0; EmbedResponses = [Collections.Generic.Queue[object]]::new(); Downloaded = @(); DownloadPaths = @() }
+    $state = @{ Events = [Collections.Generic.List[string]]::new(); ManifestPath = (Join-Path $destination 'install-manifest.json'); LlamaRoot = (Join-Path $destination 'bin/llama.cpp'); FoldersAtEmbed = @(); Service = 'Absent'; FailEmbed = $false; BadVector = $false; FailValidate = $false; FailVersion = $false; FailRestoreVersion = $false; RenameFailures = @{}; EmbedCalls = 0; EmbedResponses = [Collections.Generic.Queue[object]]::new(); Downloaded = @(); DownloadPaths = @() }
     $global:state = $state
     $actions = @{
         DestinationRoot = $destination; ModelRoot = $models; CacheRoot = $cache; ConfigPath = $configPath
@@ -58,13 +58,13 @@ function New-ModelFixture {
         ServiceQueryAction = { param($name) $state.Events.Add("query:$name"); $state.Service }
         RegisterAction = { param($name, $path) $state.Events.Add("register:$name"); $state.Service = 'Stopped' }
         StartAction = { param($name) $state.Events.Add("start:$name"); $state.Service = 'Running' }
-        StopAction = { param($name) $state.Events.Add("stop:$name"); $state.Service = 'Stopped' }
+        StopAction = { param($name) $state.Events.Add("stop:$name"); $manifestState = if (Test-Path $state.ManifestPath) { (Get-Content $state.ManifestPath -Raw | ConvertFrom-Json).State } else { 'missing' }; $state.Events.Add("manifest-at-stop:$manifestState"); $state.Service = 'Stopped' }
         RemoveAction = { param($name) $state.Events.Add("remove:$name"); $state.Service = 'Absent' }
         ProcessQueryAction = { param($path) @() }
-        VersionAction = { param($path) $state.Events.Add("version:$path"); if ($state.FailVersion) { throw 'version failed' }; $content = [IO.File]::ReadAllText($path); $build = if ($content -match 'b(\d+)') { $Matches[1] } else { '12451' }; @{ ExitCode = 0; StandardError = "version: 1.0.0-dev (build $build, commit test)" } }
-        EmbedCheckAction = { param($uri, $timeout) $state.Events.Add('embed'); $state.EmbedCalls++; if ($state.EmbedResponses.Count) { return $state.EmbedResponses.Dequeue() }; if ($state.FailEmbed) { return @{ StatusCode = 503; Vector = @() } }; if ($state.BadVector) { return @{ StatusCode = 200; Vector = @(1, 2) } }; @{ StatusCode = 200; Vector = @(1..1024) } }
+        VersionAction = { param($path) $state.Events.Add("version:$path"); if ($state.FailVersion) { throw 'version failed' }; $content = [IO.File]::ReadAllText($path); if ($state.FailRestoreVersion -and $path -like '*current*' -and $content -eq 'llama-b12451') { throw 'restored version failed' }; $build = if ($content -match 'b(\d+)') { $Matches[1] } else { '12451' }; @{ ExitCode = 0; StandardError = "version: 1.0.0-dev (build $build, commit test)" } }
+        EmbedCheckAction = { param($uri, $timeout) $state.Events.Add('embed'); $state.FoldersAtEmbed = @(Get-ChildItem $state.LlamaRoot -Directory -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Name); $state.EmbedCalls++; if ($state.EmbedResponses.Count) { return $state.EmbedResponses.Dequeue() }; if ($state.FailEmbed) { return @{ StatusCode = 503; Vector = @() } }; if ($state.BadVector) { return @{ StatusCode = 200; Vector = @(1, 2) } }; @{ StatusCode = 200; Vector = @(1..1024) } }
         PermissionsAction = { param($path, $rules) $state.Events.Add('permissions'); $state.Rules = $rules }
-        RenameAction = { param($from, $to) $key = "$(Split-Path -Leaf $from)>$(Split-Path -Leaf $to)"; $state.Events.Add("rename:$key"); if ($state.RenameFailures.ContainsKey($key) -and $state.RenameFailures[$key] -gt 0) { $state.RenameFailures[$key]--; throw "rename $key blocked" }; Move-Item -LiteralPath $from -Destination $to }
+        RenameAction = { param($from, $to) $key = "$(Split-Path -Leaf $from)>$(Split-Path -Leaf $to)"; $state.Events.Add("rename:$key"); $manifestState = if (Test-Path $state.ManifestPath) { (Get-Content $state.ManifestPath -Raw | ConvertFrom-Json).State } else { 'missing' }; $state.Events.Add("manifest-at-rename:$manifestState"); if ($state.RenameFailures.ContainsKey($key) -and $state.RenameFailures[$key] -gt 0) { $state.RenameFailures[$key]--; throw "rename $key blocked" }; Move-Item -LiteralPath $from -Destination $to }
         SleepAction = { param($seconds) $state.Events.Add("sleep:$seconds") }
         CopyAction = { param($from, $to) $state.Events.Add('copy:winsw'); Copy-Item -LiteralPath $from -Destination $to -Force }
     }
@@ -142,7 +142,7 @@ Describe 'model service installer' {
         $actual = (Get-FileHash $path -Algorithm SHA256).Hash.ToLowerInvariant()
         { Invoke-Install $f } | Should -Throw "*$($f.Config.Downloads.Llama.Name)*$($f.Config.Downloads.Llama.Hash)*$actual*"
         Test-Path $path | Should -BeTrue
-        @($f.State.Events | Where-Object { $_ -match '^(stop|extract|register):' }).Count | Should -Be 0
+        @($f.State.Events | Where-Object { $_ -match '^(stop|extract|register|copy):' }).Count | Should -Be 0
     }
 
     It 'P2 downloads a missing model once and deletes a mismatching download' {
@@ -162,6 +162,7 @@ Describe 'model service installer' {
         ($events | Where-Object { $_ -eq 'start:wms-llama-swap' }).Count | Should -Be 1
         ($events.IndexOf('permissions') -gt $events.IndexOf('hash:Qwen3-4B-Q4_K_M.gguf')) | Should -BeTrue
         ($events.IndexOf('register:wms-llama-swap') -gt $events.IndexOf('validate')) | Should -BeTrue
+        $events | Should -Contain 'manifest-at-rename:partial'
         foreach ($name in @('llama-server.exe', 'cudart64_13.dll', 'cublas64_13.dll', 'cublasLt64_13.dll')) { Test-Path (Join-Path $f.Destination "bin/llama.cpp/current/$name") | Should -BeTrue }
         Test-Path (Join-Path $f.Destination 'bin/llama-swap/v276/llama-swap.exe') | Should -BeTrue
         (Get-Manifest $f).State | Should -BeExactly 'complete'
@@ -187,6 +188,10 @@ Describe 'model service installer' {
             $model.cmd | Should -Match '--host 127.0.0.1 --port \$\{PORT\}'
             $model.cmd | Should -Match '-np 1 --fit on'
             $model.cmd | Should -Match "--ctx-size $($f.Config.Models[$role].Context)"
+            $model.cmd | Should -Match ([regex]::Escape((Join-Path $f.Models $f.Config.Models[$role].Name).Replace('\', '/')))
+            if ($role -eq 'embed') { $model.cmd | Should -Match '--embedding --pooling last' }
+            if ($role -eq 'rerank') { $model.cmd | Should -Match '--rerank' }
+            if ($role -eq 'gen') { $model.cmd | Should -Not -Match '(--embedding|--pooling|--rerank)' }
             $model.cmd | Should -Not -Match '(\\|-ngl|--gpu-layers|--n-gpu-layers|b12451)'
         }
         $f.Config.Models.embed.Ttl = 300; $f.Config.Models.embed.ConcurrencyLimit = 4
@@ -233,6 +238,10 @@ Describe 'model service installer' {
         ($events.IndexOf('stop:wms-llama-swap') -lt $events.IndexOf('rename:current>previous')) | Should -BeTrue
         ($events.IndexOf('rename:staging>current') -lt $events.IndexOf('start:wms-llama-swap')) | Should -BeTrue
         ($events.IndexOf('start:wms-llama-swap') -lt $events.IndexOf('embed')) | Should -BeTrue
+        $events | Should -Contain 'manifest-at-stop:partial'
+        @($events | Where-Object { $_ -eq 'manifest-at-rename:partial' }).Count | Should -Be 2
+        @($events | Where-Object { $_ -eq 'copy:winsw' }).Count | Should -Be 0
+        @($events | Where-Object { $_ -like 'extract:llama-swap*' }).Count | Should -Be 0
         $f.State.EmbedCalls | Should -Be 1
         (Get-Manifest $f).LlamaBuild | Should -BeExactly 'b12452'
         Test-Path (Join-Path $f.Destination 'bin/llama.cpp/previous') | Should -BeFalse
@@ -308,6 +317,15 @@ Describe 'model service installer' {
         @(Get-ChildItem (Join-Path $f.Destination 'bin/llama.cpp') -Directory).Count | Should -BeGreaterThan 1
     }
 
+    It 'P7d refuses a restored build whose version check fails before deleting folders' {
+        Assert-InitialInstall $f
+        Set-NewLlamaPin $f
+        $f.State.EmbedResponses.Enqueue(@{ StatusCode = 503; Vector = @() })
+        $f.State.FailRestoreVersion = $true
+        { Invoke-Install $f } | Should -Throw '*restored build did not serve*restored version failed*'
+        @(Get-ChildItem (Join-Path $f.Destination 'bin/llama.cpp') -Directory).Count | Should -BeGreaterThan 1
+    }
+
     It 'P7d refuses a staged version failure without stopping the service' {
         Assert-InitialInstall $f
         Set-NewLlamaPin $f
@@ -331,6 +349,9 @@ Describe 'model service installer' {
         $f.State.Events.Contains('stop:wms-llama-swap') | Should -BeTrue
         $f.State.Events.Contains('start:wms-llama-swap') | Should -BeTrue
         $f.State.Events.Contains('embed') | Should -BeTrue
+        $events = @($f.State.Events)
+        foreach ($event in @($events | Where-Object { $_ -like 'rename:*' })) { $events.IndexOf('stop:wms-llama-swap') | Should -BeLessThan $events.IndexOf($event) }
+        if ($Scenario -ne 'previous-only') { $f.State.FoldersAtEmbed.Count | Should -BeGreaterThan 1 }
     }
 
     It 'P7e refuses an interrupted tree with no matching build and lists its hashes' {
@@ -352,6 +373,9 @@ Describe 'model service installer' {
         Test-Path (Join-Path $f.Destination 'bin/llama-swap/v277/llama-swap.exe') | Should -BeTrue
         Test-Path (Join-Path $f.Destination 'bin/llama-swap/v276') | Should -BeFalse
         @($f.State.Events | Where-Object { $_ -like 'extract:llama-b*' }).Count | Should -Be 0
+        @($f.State.Events | Where-Object { $_ -eq 'copy:winsw' }).Count | Should -Be 0
+        @($f.State.Events | Where-Object { $_ -eq 'start:wms-llama-swap' }).Count | Should -Be 1
+        ([xml](Get-Content (Join-Path $f.Destination 'wms-llama-swap.xml') -Raw)).service.executable | Should -Match 'llama-swap/v277/llama-swap.exe'
         $f.Config.Downloads.WinSW.Version = 'v2.15.0'; $f.Config.Downloads.WinSW.Name = 'WinSW-x64-new.exe'
         $p = Join-Path $f.Cache $f.Config.Downloads.WinSW.Name; [IO.File]::WriteAllText($p, 'winsw-new')
         $f.Config.Downloads.WinSW.Hash = (Get-FileHash $p -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -405,6 +429,24 @@ Describe 'model service installer' {
         Invoke-Install $f
         (Get-Manifest $f).State | Should -BeExactly 'complete'
         [IO.File]::ReadAllText((Join-Path $f.Destination 'bin/llama.cpp/current/llama-server.exe')) | Should -BeExactly 'llama-b12451'
+    }
+
+    It 'P7c retries a real failed first install until an embedding succeeds' {
+        $f.State.FailEmbed = $true
+        { Invoke-Install $f } | Should -Throw '*embeddings*'
+        $first = Get-Manifest $f
+        $first.State | Should -BeExactly 'partial'
+        $first.LlamaServerHash | Should -BeNullOrEmpty
+        $f.State.Events.Clear()
+        { Invoke-Install $f } | Should -Throw '*embeddings*'
+        (Get-Manifest $f).State | Should -BeExactly 'partial'
+        $f.State.Events.Contains('embed') | Should -BeTrue
+        $f.State.FailEmbed = $false
+        Invoke-Install $f
+        $last = Get-Manifest $f
+        $last.State | Should -BeExactly 'complete'
+        $last.LlamaBuild | Should -BeExactly 'b12451'
+        $last.LlamaServerHash | Should -Not -BeNullOrEmpty
     }
 
     It 'P8 acts on no service except wms-llama-swap and never restarts the computer' {

@@ -106,6 +106,12 @@ switch ($Command) {
             'hung-start' { 'VMState="poweroff"' }
             'slow-status-start' { 'VMState="poweroff"' }
             'start-locked' { 'VMState="poweroff"' }
+            'start-adapter-unready' { 'VMState="poweroff"' }
+            'start-one-permanent' { 'VMState="poweroff"' }
+            'start-two-permanent' { 'VMState="poweroff"' }
+            'start-permanent' { 'VMState="poweroff"' }
+            'start-adapter-stuck' { 'VMState="poweroff"' }
+            'start-mixed' { 'VMState="poweroff"' }
             'parallel-start' { 'VMState="poweroff"' }
             default { 'VMState="running"' }
         }
@@ -137,12 +143,28 @@ switch ($Command) {
         }
     }
     'startvm' {
-        if ($scenario -eq 'parallel-start') { Wait-ForParallelPeers -Operation 'start' }
-        if ($scenario -in @('hung-start', 'slow-status-start')) { Start-Sleep -Seconds 5 }
-
         $attempts = Get-NextCount -Name 'attempts'
+        if ($scenario -eq 'parallel-start') { Wait-ForParallelPeers -Operation 'start' }
+        if ($scenario -eq 'slow-status-start' -or ($scenario -eq 'hung-start' -and $VmName -eq 'hub')) {
+            Start-Sleep -Seconds 5
+        }
+
         if ($scenario -eq 'start-locked' -and $VmName -eq 'hub' -and $attempts -le 2) {
             [Console]::Error.WriteLine("VBoxManage.exe: error: The machine '$VmName' is already locked by a session")
+            exit 1
+        }
+        if (($scenario -eq 'start-adapter-unready' -and $VmName -eq 'hub' -and $attempts -le 2) -or
+                ($scenario -eq 'start-one-permanent' -and $VmName -eq 'VaultServ' -and $attempts -le 2) -or
+                ($scenario -eq 'start-adapter-stuck' -and $VmName -eq 'hub') -or
+                ($scenario -eq 'start-mixed' -and $VmName -eq 'VaultServ')) {
+            [Console]::Error.WriteLine("VBoxManage.exe: error: Nonexistent host networking interface, name 'Intel(R) Ethernet Connection (7) I219-LM' (VERR_INTERNAL_ERROR)")
+            exit 1
+        }
+        if (($scenario -eq 'start-one-permanent' -and $VmName -eq 'hub') -or
+                ($scenario -eq 'start-two-permanent' -and $VmName -in @('hub', 'AlmaServ')) -or
+                ($scenario -eq 'start-permanent' -and $VmName -eq 'hub') -or
+                ($scenario -eq 'start-mixed' -and $VmName -eq 'hub')) {
+            [Console]::Error.WriteLine("Fake permanent failure for '$VmName'.")
             exit 1
         }
         New-Item -ItemType File -Path (Join-Path $root "$VmName.started") -Force | Out-Null

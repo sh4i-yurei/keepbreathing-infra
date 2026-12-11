@@ -2,7 +2,7 @@
     ManagedVms                  = @('AlmaServ', 'VaultServ', 'hub', 'EngineServ')
     VBoxManagePath              = 'C:\Program Files\Oracle\VirtualBox\VBoxManage.exe'
     StopTimeoutSeconds          = 120
-    StartTimeoutSeconds         = 60
+    StartTimeoutSeconds         = 300
     RetryIntervalSeconds        = 5
     StatusCallTimeoutSeconds    = 30
     ControlCallTimeoutSeconds   = 30

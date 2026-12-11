@@ -584,6 +584,25 @@ def test_main_uses_repository_root_by_default(tmp_path, monkeypatch):
     ] + ["model_service=true"]
 
 
+def test_main_uses_its_script_repository_when_no_root_is_given(
+    git_repo, tmp_path, monkeypatch, capsys
+):
+    output = tmp_path / "output"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+    monkeypatch.setattr(selector, "__file__", str(git_repo / "ci/select_jobs.py"))
+    monkeypatch.chdir(tmp_path)
+
+    selector.main("push", "refs/heads/main")
+
+    expected = "\n".join(
+        ["full=true"]
+        + [f"{job.replace('-', '_')}=true" for job in sorted(JOBS)]
+        + ["model_service=true", ""]
+    )
+    assert output.read_text() == expected
+    assert capsys.readouterr().out == expected
+
+
 def test_command_entry_writes_full_for_main(git_repo, tmp_path, monkeypatch):
     import runpy
     import sys

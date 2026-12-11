@@ -8,7 +8,7 @@
     Models = @{
         embed = @{ Name = 'Qwen3-Embedding-0.6B-Q8_0.gguf'; Url = 'https://huggingface.co/Qwen/Qwen3-Embedding-0.6B-GGUF/resolve/370f27d7550e0def9b39c1f16d3fbaa13aa67728/Qwen3-Embedding-0.6B-Q8_0.gguf'; Hash = '06507c7b42688469c4e7298b0a1e16deff06caf291cf0a5b278c308249c3e439'; Context = 2048; Ttl = 600; ConcurrencyLimit = 10; Group = 'on-demand'; Flags = '--embedding --pooling last' }
         rerank = @{ Name = 'qwen3-reranker-0.6b-q8_0.gguf'; Url = 'https://huggingface.co/sabafallah/Qwen3-Reranker-0.6B-Q8_0-GGUF/resolve/7e954795881790ab209d99ce7a90ff3dbe480ecd/qwen3-reranker-0.6b-q8_0.gguf'; Hash = '22c9979ce4fbcdc5acdc310c6641c32797eff1aa980b8f7a2db8a8ea23429a48'; Context = 2048; Ttl = 600; ConcurrencyLimit = 10; Group = 'on-demand'; Flags = '--rerank' }
-        gen = @{ Name = 'Qwen3-4B-Q4_K_M.gguf'; Url = 'https://huggingface.co/Qwen/Qwen3-4B-GGUF/resolve/bc640142c66e1fdd12af0bd68f40445458f3869b/Qwen3-4B-Q4_K_M.gguf'; Hash = '7485fe6f11af29433bc51cab58009521f205840f5b4ae3a32fa7f92e8534fdf5'; Context = 4096; Ttl = 600; ConcurrencyLimit = 10; Group = 'on-demand'; Flags = '' }
+        gen = @{ Name = 'Qwen3-4B-Q4_K_M.gguf'; Url = 'https://huggingface.co/Qwen/Qwen3-4B-GGUF/resolve/bc640142c66e1fdd12af0bd68f40445458f3869b/Qwen3-4B-Q4_K_M.gguf'; Hash = '7485fe6f11af29433bc51cab58009521f205840f5b4ae3a32fa7f92e8534fdf5'; Context = 16384; Ttl = 600; ConcurrencyLimit = 10; Group = 'on-demand'; Flags = '' }
     }
     Groups = @{ 'on-demand' = @{ Swap = $false; Exclusive = $false; Persistent = $false; Members = @('embed', 'rerank', 'gen') } }
     HealthCheckTimeout = 120

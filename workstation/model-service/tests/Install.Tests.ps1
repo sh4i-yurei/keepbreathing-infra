@@ -1,4 +1,5 @@
 BeforeAll {
+$script:FakeTailscaleLogs = [Collections.Generic.HashSet[string]]::new()
 $root = Split-Path -Parent $PSScriptRoot
 $installer = Join-Path $root 'install.ps1'
 
@@ -37,7 +38,7 @@ function New-ModelFixture {
     $config = @{ Downloads = $downloads; Models = $modelData; Groups = @{ 'on-demand' = @{ Swap = $false; Exclusive = $false; Persistent = $false; Members = @('embed', 'rerank', 'gen') } }; HealthCheckTimeout = 120; ListenPort = 8410; StartPort = 5800 }
     $configPath = Join-Path $CaseRoot 'config.psd1'
     Write-FixtureConfig $configPath $config
-    $state = @{ Events = [Collections.Generic.List[string]]::new(); ManifestPath = (Join-Path $destination 'install-manifest.json'); LlamaRoot = (Join-Path $destination 'bin/llama.cpp'); FoldersAtEmbed = @(); Service = 'Absent'; FailEmbed = $false; BadVector = $false; FailValidate = $false; FailVersion = $false; FailRestoreVersion = $false; RenameFailures = @{}; EmbedCalls = 0; EmbedResponses = [Collections.Generic.Queue[object]]::new(); Downloaded = @(); DownloadPaths = @() }
+    $state = @{ Events = [Collections.Generic.List[string]]::new(); ManifestPath = (Join-Path $destination 'install-manifest.json'); LlamaRoot = (Join-Path $destination 'bin/llama.cpp'); FoldersAtEmbed = @(); Service = 'Absent'; FailEmbed = $false; BadVector = $false; FailValidate = $false; FailVersion = $false; FailRestoreVersion = $false; RenameFailures = @{}; EmbedCalls = 0; EmbedResponses = [Collections.Generic.Queue[object]]::new(); Downloaded = @(); DownloadPaths = @(); ServeResponses = [Collections.Generic.Queue[object]]::new() }
     $global:state = $state
     $actions = @{
         DestinationRoot = $destination; ModelRoot = $models; CacheRoot = $cache; ConfigPath = $configPath
@@ -67,6 +68,9 @@ function New-ModelFixture {
         RenameAction = { param($from, $to) $key = "$(Split-Path -Leaf $from)>$(Split-Path -Leaf $to)"; $state.Events.Add("rename:$key"); $manifestState = if (Test-Path $state.ManifestPath) { (Get-Content $state.ManifestPath -Raw | ConvertFrom-Json).State } else { 'missing' }; $state.Events.Add("manifest-at-rename:$manifestState"); if ($state.RenameFailures.ContainsKey($key) -and $state.RenameFailures[$key] -gt 0) { $state.RenameFailures[$key]--; throw "rename $key blocked" }; Move-Item -LiteralPath $from -Destination $to }
         SleepAction = { param($seconds) $state.Events.Add("sleep:$seconds") }
         CopyAction = { param($from, $to) $state.Events.Add('copy:winsw'); Copy-Item -LiteralPath $from -Destination $to -Force }
+        ServeStatusAction = { $state.Events.Add('serve:status'); if ($state.ServeResponses.Count) { $next = $state.ServeResponses.Dequeue(); if ($next -is [string]) { throw $next }; return $next }; @{ Installed = $true; Config = @{}; DnsName = 'wsopticon1.tail4cf2f3.ts.net' } }
+        ServeSetAction = { param($port, $target) $state.Events.Add("serve:set:${port}:$target"); $state.Events.Add("serve:manifest:$((Get-Content $state.ManifestPath -Raw | ConvertFrom-Json).State)") }
+        ServeOffAction = { param($port) $state.Events.Add("serve:off:$port") }
     }
     @{ Config = $config; ConfigPath = $configPath; Params = $actions; State = $state; Destination = $destination; Models = $models; Cache = $cache }
 }
@@ -79,12 +83,59 @@ function Write-FixtureConfig {
     $literal += "}; Models = @{ "
     foreach ($key in @('embed', 'rerank', 'gen')) { $p = $Config.Models[$key]; $literal += "$key = @{ Name = '$($p.Name)'; Url = '$($p.Url)'; Hash = '$($p.Hash)'; Context = $($p.Context); Ttl = $($p.Ttl); ConcurrencyLimit = $($p.ConcurrencyLimit); Group = '$($p.Group)'; Flags = '$($p.Flags)' }; " }
     $group = $Config.Groups['on-demand']
-    $literal += "}; Groups = @{ 'on-demand' = @{ Swap = `$$($group.Swap.ToString().ToLowerInvariant()); Exclusive = `$$($group.Exclusive.ToString().ToLowerInvariant()); Persistent = `$$($group.Persistent.ToString().ToLowerInvariant()); Members = @('embed','rerank','gen') } }; HealthCheckTimeout = $($Config.HealthCheckTimeout); ListenPort = $($Config.ListenPort); StartPort = $($Config.StartPort) }"
+    $literal += "}; Groups = @{ 'on-demand' = @{ Swap = `$$($group.Swap.ToString().ToLowerInvariant()); Exclusive = `$$($group.Exclusive.ToString().ToLowerInvariant()); Persistent = `$$($group.Persistent.ToString().ToLowerInvariant()); Members = @('embed','rerank','gen') } }; HealthCheckTimeout = $($Config.HealthCheckTimeout); ListenPort = $($Config.ListenPort); StartPort = $($Config.StartPort)"
+    if ($Config.ContainsKey('Publish')) { $literal += "; Publish = @{ Enabled = `$$($Config.Publish.Enabled.ToString().ToLowerInvariant()); HttpsPort = $($Config.Publish.HttpsPort) }" }
+    $literal += ' }'
     [IO.File]::WriteAllText($Path, $literal)
 }
 
 function Invoke-Install { param($Fixture, [switch] $Uninstall) $testArgs = $Fixture.Params; & $installer @testArgs -Uninstall:$Uninstall }
 function Get-Manifest { param($Fixture) Get-Content -LiteralPath (Join-Path $Fixture.Destination 'install-manifest.json') -Raw | ConvertFrom-Json }
+function Set-Publish { param($Fixture, [bool] $Enabled, [int] $Port = 443) $Fixture.Config.Publish = @{ Enabled = $Enabled; HttpsPort = $Port }; Write-FixtureConfig $Fixture.ConfigPath $Fixture.Config }
+function New-ServeStatus {
+    param([string] $Target = 'http://127.0.0.1:8410', [int] $Port = 443, [string] $HostName = 'wsopticon1.tail4cf2f3.ts.net', [switch] $Absent)
+    if ($Absent) { return @{ Installed = $false; Config = $null; DnsName = $HostName } }
+    $key = "${HostName}:$Port"
+    @{ Installed = $true; DnsName = $HostName; Config = @{ TCP = @{ "$Port" = @{ HTTPS = $true } }; Web = @{ $key = @{ Handlers = @{ '/' = @{ Proxy = $Target } } } } } }
+}
+function Add-ServeResponse { param($Fixture, $Config, [bool] $Installed = $true) $Fixture.State.ServeResponses.Enqueue(@{ Installed = $Installed; Config = $Config; DnsName = 'wsopticon1.tail4cf2f3.ts.net' }) }
+function Use-DefaultServeActions { param($Fixture) foreach ($key in @('ServeStatusAction', 'ServeSetAction', 'ServeOffAction')) { $Fixture.Params.Remove($key) } }
+function New-FakeTailscale {
+    param($Fixture)
+    $dir = Join-Path (Split-Path $Fixture.ConfigPath) 'fake-tailscale'
+    New-Item -ItemType Directory -Path $dir -Force | Out-Null
+    $script = @'
+#!/bin/sh
+printf '%s\n' "$*" >> "$FAKE_TAILSCALE_DIR/calls"
+if [ "$1" = status ]; then
+  printf '%s\n' '{"Self":{"DNSName":"wsopticon1.tail4cf2f3.ts.net."}}'
+  exit 0
+fi
+n=0
+if [ -f "$FAKE_TAILSCALE_DIR/count" ]; then n=$(cat "$FAKE_TAILSCALE_DIR/count"); fi
+n=$((n + 1))
+printf '%s\n' "$n" > "$FAKE_TAILSCALE_DIR/count"
+if [ -f "$FAKE_TAILSCALE_DIR/sleep.$n" ]; then sleep 30 & child=$!; printf '%s\n' "$child" > "$FAKE_TAILSCALE_DIR/child.$n"; wait; fi
+if [ -f "$FAKE_TAILSCALE_DIR/resp.$n" ]; then cat "$FAKE_TAILSCALE_DIR/resp.$n"; fi
+if [ -f "$FAKE_TAILSCALE_DIR/err.$n" ]; then cat "$FAKE_TAILSCALE_DIR/err.$n" >&2; fi
+if [ -f "$FAKE_TAILSCALE_DIR/exit.$n" ]; then exit "$(cat "$FAKE_TAILSCALE_DIR/exit.$n")"; fi
+exit 0
+'@
+    [IO.File]::WriteAllText((Join-Path $dir 'tailscale'), $script)
+    & chmod +x (Join-Path $dir 'tailscale')
+    $env:FAKE_TAILSCALE_DIR = $dir
+    $env:PATH = "$dir$([IO.Path]::PathSeparator)$env:PATH"
+    $null = $script:FakeTailscaleLogs.Add((Join-Path $dir 'calls'))
+    Use-DefaultServeActions $Fixture
+    $dir
+}
+function Set-FakeResponse {
+    param([string] $Dir, [int] $Number, [string] $Stdout = '', [string] $Stderr = '', [int] $ExitCode = 0)
+    [IO.File]::WriteAllText((Join-Path $Dir "resp.$Number"), $Stdout)
+    if ($Stderr) { [IO.File]::WriteAllText((Join-Path $Dir "err.$Number"), $Stderr) }
+    if ($ExitCode) { [IO.File]::WriteAllText((Join-Path $Dir "exit.$Number"), "$ExitCode") }
+}
+function Get-FakeCalls { param([string] $Dir) @(Get-Content (Join-Path $Dir 'calls')) }
 function Set-NewLlamaPin {
     param($Fixture)
     $pin = $Fixture.Config.Downloads.Llama
@@ -506,5 +557,251 @@ Describe 'model service installer' {
         Invoke-Install $f
         $f.State.Rules | Should -Be @('SYSTEM:FullControl', 'Administrators:FullControl', 'Users:Read', 'Inheritance:Disabled')
         ($f.State.Events.IndexOf('permissions') -lt @($f.State.Events | Where-Object { $_ -like 'extract:*' } | ForEach-Object { $f.State.Events.IndexOf($_) } | Measure-Object -Minimum).Minimum) | Should -BeTrue
+    }
+}
+
+Describe 'Tailscale Serve publishing' {
+    BeforeEach { $script:OriginalPath = $env:PATH; $script:f = New-ModelFixture (Join-Path $TestDrive ([guid]::NewGuid().ToString())) }
+    AfterEach { $env:PATH = $script:OriginalPath; Remove-Item Env:FAKE_TAILSCALE_DIR -ErrorAction SilentlyContinue }
+
+    It 'P1 publishes only after a fresh install is complete' {
+        Set-Publish $f $true
+        Add-ServeResponse $f @{}
+        $f.State.ServeResponses.Enqueue((New-ServeStatus))
+        $output = @(Invoke-Install $f)
+        $f.State.Events | Should -Contain 'serve:set:443:http://127.0.0.1:8410'
+        $f.State.Events | Should -Contain 'serve:manifest:complete'
+        $output | Should -Contain 'Published http://127.0.0.1:8410 at https port 443.'
+    }
+
+    It 'P2 keeps an already published no-change install' {
+        Assert-InitialInstall $f; Set-Publish $f $true
+        $f.State.ServeResponses.Enqueue((New-ServeStatus))
+        $output = @(Invoke-Install $f)
+        ($output -join ' ') | Should -Match 'Tailscale Serve already publishes'
+        $output | Should -Contain 'No changes required.'
+        @($f.State.Events | Where-Object { $_ -match '^serve:(set|off):' }).Count | Should -Be 0
+    }
+
+    It 'P3 reaches publishing on the no-change path' {
+        Assert-InitialInstall $f; Set-Publish $f $true
+        Add-ServeResponse $f @{}; $f.State.ServeResponses.Enqueue((New-ServeStatus))
+        $output = @(Invoke-Install $f)
+        $output | Should -Contain 'No changes required.'
+        $f.State.Events | Should -Contain 'serve:set:443:http://127.0.0.1:8410'
+    }
+
+    It 'P4 refuses every foreign or unsafe port shape: <Name>' -TestCases @(
+        @{ Name = 'other target'; Change = { param($s) $s.Config.Web['wsopticon1.tail4cf2f3.ts.net:443'].Handlers['/'].Proxy = 'http://127.0.0.1:3000' }; Detail = 'http://127.0.0.1:3000' },
+        @{ Name = 'TCP forward'; Change = { param($s) $s.Config.TCP['443'] = @{ TCPForward = '127.0.0.1:22' }; $s.Config.Web.Clear() }; Detail = '127.0.0.1:22' },
+        @{ Name = 'plain HTTP'; Change = { param($s) $s.Config.TCP['443'].HTTP = $true }; Detail = 'HTTP' },
+        @{ Name = 'second mount'; Change = { param($s) $s.Config.Web['wsopticon1.tail4cf2f3.ts.net:443'].Handlers['/foo'] = @{ Proxy = 'http://127.0.0.1:3000' } }; Detail = '/foo' },
+        @{ Name = 'Funnel'; Change = { param($s) $s.Config.AllowFunnel = @{ 'wsopticon1.tail4cf2f3.ts.net:443' = $true } }; Detail = 'Funnel' },
+        @{ Name = 'Funnel with case variation'; Change = { param($s) $s.Config.AllowFunnel = @{ 'WSOPTICON1.tail4cf2f3.ts.net:443' = $true } }; Detail = 'Funnel' },
+        @{ Name = 'other host'; Change = { param($s) $s.Config.Web['other.tail4cf2f3.ts.net:443'] = $s.Config.Web['wsopticon1.tail4cf2f3.ts.net:443']; $s.Config.Web.Remove('wsopticon1.tail4cf2f3.ts.net:443') }; Detail = 'other.tail4cf2f3.ts.net' }
+    ) {
+        param($Name, $Change, $Detail)
+        Set-Publish $f $true
+        $status = New-ServeStatus; & $Change $status
+        $f.State.ServeResponses.Enqueue($status)
+        { Invoke-Install $f } | Should -Throw "*Port 443 is already served*$Detail*"
+        @($f.State.Events | Where-Object { $_ -match '^serve:(set|off):' }).Count | Should -Be 0
+    }
+
+    It 'P5 refuses an unconfirmed set while keeping the installed manifest complete' {
+        Set-Publish $f $true; Add-ServeResponse $f @{}; Add-ServeResponse $f @{}
+        { Invoke-Install $f } | Should -Throw '*Tailscale Serve did not publish http://127.0.0.1:8410 on port 443.*'
+        (Get-Manifest $f).State | Should -BeExactly 'complete'
+    }
+
+    It 'P6 removes our mapping and confirms its absence' {
+        $f.State.ServeResponses.Enqueue((New-ServeStatus)); Add-ServeResponse $f @{}
+        Invoke-Install $f
+        $f.State.Events | Should -Contain 'serve:off:443'
+    }
+    It 'P6 refuses an unconfirmed off' {
+        $f.State.ServeResponses.Enqueue((New-ServeStatus)); $f.State.ServeResponses.Enqueue((New-ServeStatus))
+        { Invoke-Install $f } | Should -Throw '*still*443*'
+    }
+
+    It 'P7 leaves foreign and empty mappings alone: <Name>' -TestCases @(
+        @{ Name = 'other target'; Change = { param($s) $s.Config.Web['wsopticon1.tail4cf2f3.ts.net:443'].Handlers['/'].Proxy = 'http://127.0.0.1:3000' } },
+        @{ Name = 'second mount'; Change = { param($s) $s.Config.Web['wsopticon1.tail4cf2f3.ts.net:443'].Handlers['/foo'] = @{ Proxy = 'http://127.0.0.1:3000' } } },
+        @{ Name = 'Funnel'; Change = { param($s) $s.Config.AllowFunnel = @{ 'wsopticon1.tail4cf2f3.ts.net:443' = $true } } },
+        @{ Name = 'Funnel with case variation'; Change = { param($s) $s.Config.AllowFunnel = @{ 'WSOPTICON1.tail4cf2f3.ts.net:443' = $true } } },
+        @{ Name = 'empty'; Change = { param($s) $s.Config = @{} } }
+    ) {
+        param($Name, $Change)
+        $status = New-ServeStatus; & $Change $status; $f.State.ServeResponses.Enqueue($status)
+        Invoke-Install $f
+        @($f.State.Events | Where-Object { $_ -match '^serve:(set|off):' }).Count | Should -Be 0
+        $f.State.Events | Should -Contain 'serve:status'
+    }
+
+    It 'P8 ignores missing Tailscale when disabled and refuses it when enabled' {
+        $f.State.ServeResponses.Enqueue((New-ServeStatus -Absent)); Invoke-Install $f
+        @($f.State.Events | Where-Object { $_ -match '^serve:(set|off):' }).Count | Should -Be 0
+        Set-Publish $f $true; $f.State.ServeResponses.Enqueue((New-ServeStatus -Absent))
+        { Invoke-Install $f } | Should -Throw '*Tailscale is not installed; Publish.Enabled needs it.*'
+    }
+    It 'P8a warns on a disabled initial status outage but throws when enabled' {
+        $f.State.ServeResponses.Enqueue('failed to connect to local tailscaled')
+        $output = @(Invoke-Install $f)
+        ($output -join ' ') | Should -Match 'Warning: could not read Tailscale Serve status.*failed to connect to local tailscaled'
+        (Get-Manifest $f).State | Should -BeExactly 'complete'
+        Set-Publish $f $true; $f.State.ServeResponses.Enqueue('failed to connect to local tailscaled')
+        { Invoke-Install $f } | Should -Throw '*failed to connect to local tailscaled*'
+        (Get-Manifest $f).State | Should -BeExactly 'complete'
+    }
+    It 'P8a throws on a failed readback after off' {
+        $f.State.ServeResponses.Enqueue((New-ServeStatus)); $f.State.ServeResponses.Enqueue('failed to connect to local tailscaled')
+        { Invoke-Install $f } | Should -Throw '*failed to connect to local tailscaled*'
+    }
+    It 'P9 treats absent Publish as disabled' {
+        $f.Config.ContainsKey('Publish') | Should -BeFalse
+        $f.State.ServeResponses.Enqueue((New-ServeStatus)); Add-ServeResponse $f @{}
+        Invoke-Install $f
+        $f.State.Events | Should -Contain 'serve:off:443'
+    }
+    It 'P10 uses the configured HTTPS port' {
+        Set-Publish $f $true 8443
+        $f.State.ServeResponses.Enqueue((New-ServeStatus)); $f.State.ServeResponses.Enqueue((New-ServeStatus -Port 8443))
+        Invoke-Install $f
+        $f.State.Events | Should -Contain 'serve:set:8443:http://127.0.0.1:8410'
+    }
+
+    It 'P11 removes our mapping before stopping and removing the service' {
+        Assert-InitialInstall $f; $f.State.ServeResponses.Enqueue((New-ServeStatus))
+        Invoke-Install $f -Uninstall
+        $events = @($f.State.Events)
+        $events | Should -Contain 'serve:off:443'
+        $events.IndexOf('serve:off:443') | Should -BeLessThan $events.IndexOf('stop:wms-llama-swap')
+        $events.IndexOf('serve:off:443') | Should -BeLessThan $events.IndexOf('remove:wms-llama-swap')
+    }
+    It 'P11 leaves foreign or unavailable Serve alone on uninstall: <Name>' -TestCases @(
+        @{ Name = 'other target'; Change = { param($s) $s.Config.Web['wsopticon1.tail4cf2f3.ts.net:443'].Handlers['/'].Proxy = 'http://127.0.0.1:3000' } },
+        @{ Name = 'second mount'; Change = { param($s) $s.Config.Web['wsopticon1.tail4cf2f3.ts.net:443'].Handlers['/foo'] = @{ Proxy = 'http://127.0.0.1:3000' } } },
+        @{ Name = 'not installed'; Change = { param($s) $s.Installed = $false } }
+    ) {
+        param($Name, $Change)
+        Assert-InitialInstall $f
+        $status = New-ServeStatus; & $Change $status; $f.State.ServeResponses.Enqueue($status)
+        Invoke-Install $f -Uninstall
+        $f.State.Events | Should -Not -Contain 'serve:off:443'
+        $f.State.Events | Should -Contain 'stop:wms-llama-swap'
+        $f.State.Events | Should -Contain 'remove:wms-llama-swap'
+    }
+    It 'P11 warns and continues uninstall after a status failure' {
+        Assert-InitialInstall $f; $f.State.ServeResponses.Enqueue('failed to connect to local tailscaled')
+        $output = @(Invoke-Install $f -Uninstall)
+        ($output -join ' ') | Should -Match 'Warning: Tailscale Serve may still publish port 443.*tailscale serve --yes --https=443 off'
+        $f.State.Events | Should -Contain 'stop:wms-llama-swap'
+        $f.State.Events | Should -Contain 'remove:wms-llama-swap'
+    }
+    It 'P11 warns and continues uninstall after an off failure' {
+        Assert-InitialInstall $f; $f.State.ServeResponses.Enqueue((New-ServeStatus))
+        $f.Params.ServeOffAction = { param($port) throw 'handler does not exist' }
+        $output = @(Invoke-Install $f -Uninstall)
+        ($output -join ' ') | Should -Match 'Warning: Tailscale Serve may still publish port 443.*tailscale serve --yes --https=443 off'
+        $f.State.Events | Should -Contain 'stop:wms-llama-swap'
+        $f.State.Events | Should -Contain 'remove:wms-llama-swap'
+    }
+
+    It 'P12 invokes exactly the background Serve words and reads DNS name' {
+        Set-Publish $f $true; $dir = New-FakeTailscale $f
+        Set-FakeResponse $dir 1 '{}'
+        Set-FakeResponse $dir 3 ((New-ServeStatus).Config | ConvertTo-Json -Depth 10 -Compress)
+        Invoke-Install $f
+        $calls = Get-FakeCalls $dir
+        @($calls | Where-Object { $_ -ne 'status --json --peers=false' }) | Should -Be @('serve status --json', 'serve --bg --yes --https=443 http://127.0.0.1:8410', 'serve status --json')
+        $calls | Should -Contain 'status --json --peers=false'
+    }
+    It 'P13 invokes exactly the port off words between two status reads' {
+        $dir = New-FakeTailscale $f
+        Set-FakeResponse $dir 1 ((New-ServeStatus).Config | ConvertTo-Json -Depth 10 -Compress)
+        Set-FakeResponse $dir 3 '{}'
+        Invoke-Install $f
+        @((Get-FakeCalls $dir) | Where-Object { $_ -ne 'status --json --peers=false' }) | Should -Be @('serve status --json', 'serve --yes --https=443 off', 'serve status --json')
+    }
+    It 'P14 propagates command failures: <Name>' -TestCases @(
+        @{ Name = 'status'; Enabled = $true; First = ''; Second = ''; ErrorText = 'failed to connect to local tailscaled'; ErrorAt = 1 },
+        @{ Name = 'set'; Enabled = $true; First = '{}'; Second = ''; ErrorText = 'serve config denied'; ErrorAt = 2 },
+        @{ Name = 'off'; Enabled = $false; First = '{"TCP":{"443":{"HTTPS":true}},"Web":{"wsopticon1.tail4cf2f3.ts.net:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:8410"}}}}}'; Second = ''; ErrorText = 'handler does not exist'; ErrorAt = 2 }
+    ) {
+        param($Name, $Enabled, $First, $Second, $ErrorText, $ErrorAt)
+        Set-Publish $f $Enabled; $dir = New-FakeTailscale $f
+        Set-FakeResponse $dir 1 $First $(if ($ErrorAt -eq 1) { $ErrorText }) $(if ($ErrorAt -eq 1) { 1 } else { 0 })
+        if ($ErrorAt -eq 2) { Set-FakeResponse $dir 2 $Second $ErrorText 1 }
+        { Invoke-Install $f } | Should -Throw "*$ErrorText*"
+    }
+    It 'P15 treats a missing tailscale binary as not installed when disabled' {
+        $empty = Join-Path (Split-Path $f.ConfigPath) 'empty-path'; New-Item -ItemType Directory -Path $empty | Out-Null
+        Use-DefaultServeActions $f; $env:PATH = $empty
+        { Invoke-Install $f } | Should -Not -Throw
+        (Get-Manifest $f).State | Should -BeExactly 'complete'
+        Set-Publish $f $true
+        { Invoke-Install $f } | Should -Throw '*Tailscale is not installed; Publish.Enabled needs it.*'
+    }
+    It 'P17 reads null as no Serve config when enabled and disabled' {
+        Set-Publish $f $true; $dir = New-FakeTailscale $f
+        Set-FakeResponse $dir 1 'null'
+        Set-FakeResponse $dir 3 ((New-ServeStatus).Config | ConvertTo-Json -Depth 10 -Compress)
+        Invoke-Install $f
+        (Get-FakeCalls $dir) | Should -Contain 'serve --bg --yes --https=443 http://127.0.0.1:8410'
+        Set-Publish $f $false
+        $dir2 = New-FakeTailscale $f; Remove-Item (Join-Path $dir2 'count') -ErrorAction SilentlyContinue
+        Set-FakeResponse $dir2 1 'null'
+        $output = @(Invoke-Install $f)
+        ($output -join ' ') | Should -Not -Match 'Warning'
+        (Get-FakeCalls $dir2) | Should -Not -Contain 'serve --yes --https=443 off'
+    }
+    It 'P17 accepts null as the confirmed result of off' {
+        $dir = New-FakeTailscale $f
+        Set-FakeResponse $dir 1 ((New-ServeStatus).Config | ConvertTo-Json -Depth 10 -Compress)
+        Set-FakeResponse $dir 3 'null'
+        { Invoke-Install $f } | Should -Not -Throw
+    }
+    It 'P18 parses stdout JSON despite a stderr warning' {
+        $dir = New-FakeTailscale $f
+        Set-FakeResponse $dir 1 '{}' 'Warning: client version differs'
+        $output = @(Invoke-Install $f)
+        ($output -join ' ') | Should -Not -Match 'Warning:'
+        (Get-FakeCalls $dir) | Should -Contain 'serve status --json'
+    }
+    It 'P18 publishes with a stderr warning on the first status call' {
+        Set-Publish $f $true; $dir = New-FakeTailscale $f
+        Set-FakeResponse $dir 1 '{}' 'Warning: client version differs'
+        Set-FakeResponse $dir 3 ((New-ServeStatus).Config | ConvertTo-Json -Depth 10 -Compress)
+        $output = @(Invoke-Install $f)
+        $output | Should -Contain 'Published http://127.0.0.1:8410 at https port 443.'
+        (Get-FakeCalls $dir) | Should -Contain 'serve --bg --yes --https=443 http://127.0.0.1:8410'
+    }
+    It 'P19 kills a hung Serve command tree within the requested timeout' {
+        Set-Publish $f $true; $dir = New-FakeTailscale $f
+        Set-FakeResponse $dir 1 '{}'; [IO.File]::WriteAllText((Join-Path $dir 'sleep.2'), '1')
+        $f.Params.ServeTimeoutSeconds = 2
+        $clock = [Diagnostics.Stopwatch]::StartNew()
+        { Invoke-Install $f } | Should -Throw '*did not finish within 2 seconds*'
+        $childPid = [int] (Get-Content (Join-Path $dir 'child.2') -Raw)
+        $stopped = $false
+        for ($i = 0; $i -lt 20; $i++) {
+            $procFile = "/proc/$childPid/stat"
+            if (-not (Test-Path $procFile) -or (Get-Content $procFile -Raw).Split(' ')[2] -eq 'Z') { $stopped = $true; break }
+            Start-Sleep -Milliseconds 100
+        }
+        try { $stopped | Should -BeTrue }
+        finally { if (-not $stopped) { Stop-Process -Id $childPid -Force -ErrorAction SilentlyContinue } }
+        $clock.Elapsed.TotalSeconds | Should -BeLessThan 10
+    }
+    It 'P16 never invokes Tailscale reset, clear, up or down in any fake call log' {
+        $script:FakeTailscaleLogs.Count | Should -BeGreaterThan 0
+        $forbidden = @()
+        foreach ($log in $script:FakeTailscaleLogs) {
+            foreach ($call in (Get-Content $log)) {
+                $words = @($call -split ' ' | Where-Object { $_ -and -not $_.StartsWith('-') })
+                $forbidden += @($words | Where-Object { $_ -in @('reset', 'clear', 'up', 'down') })
+            }
+        }
+        $forbidden.Count | Should -Be 0
     }
 }

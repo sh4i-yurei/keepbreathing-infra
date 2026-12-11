@@ -1,0 +1,15 @@
+# Workstation model service
+
+`install.ps1` installs llama-swap as the `wms-llama-swap` WinSW service. It serves the `embed`, `rerank`, and `gen` roles only on `127.0.0.1:8410`. The pinned downloads, model hashes, and role settings are in `config.psd1`.
+
+Run from an elevated PowerShell 7 session on the workstation:
+
+```powershell
+./install.ps1
+```
+
+The installer verifies every pinned file before changing the live service. It leaves a mismatching cached file in place for inspection and deletes a mismatching fresh download. A complete second run reports `No changes required.` The manifest under the destination records the last llama.cpp build that served an embedding request. A pin change stages and validates the new build, then swaps folders while the service is stopped. If the new build fails to serve, the installer restores the recorded build and reports the failure.
+
+The default program destination is `C:\ProgramData\keepbreathing\model-service`; model files and downloads are under `D:\model-service\models` and `D:\model-service\dl`. Use `-DestinationRoot`, `-ModelRoot`, and `-CacheRoot` to override them. `./install.ps1 -Uninstall` removes only the service and program destination, retaining the models and cache.
+
+After a pin change, check that `wms-llama-swap` is running and send a request to the `embed` role through `http://127.0.0.1:8410/v1/embeddings`. The installer itself makes that request for a new llama.cpp build. The owner's Windows checks also verify the NVIDIA profile and service behavior after restart; those checks are outside the local Pester suite.

@@ -16,6 +16,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       full: ${{ steps.select.outputs.full }}
+      model_service: ${{ steps.select.outputs.model_service }}
       b2_bucket: ${{ steps.select.outputs.b2_bucket }}
       b2_copy: ${{ steps.select.outputs.b2_copy }}
       backup_prune: ${{ steps.select.outputs.backup_prune }}
@@ -1393,6 +1394,15 @@ jobs:
           if [[ -e /srv/pgtest-data ]]; then echo 'ASSERTION FAILED: full driver left /srv/pgtest-data'; exit 1; fi
           if [[ -e /var/lib/systemd/linger/pgtest ]]; then echo 'ASSERTION FAILED: full driver left /var/lib/systemd/linger/pgtest'; exit 1; fi
           if sudo pgrep -af '[e]ngineserv-postgres'; then echo 'ASSERTION FAILED: full driver left engineserv-postgres process'; exit 1; fi
+
+  model-service-pester:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.full == 'true' || needs.changes.outputs.model_service == 'true') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - run: docker run --rm -v "$PWD/workstation/model-service":/src -w /src mcr.microsoft.com/powershell@sha256:042240d57ec9e47e511033b92625a8d95875ee5860af3015992c248b58a8be81 pwsh -NoProfile -Command '$ErrorActionPreference = "Stop"; Install-Module Pester -RequiredVersion 5.7.1 -Force -Scope CurrentUser; Install-Module powershell-yaml -RequiredVersion 0.4.12 -Force -Scope CurrentUser; $r = Invoke-Pester -Path ./tests -CI -PassThru; if ($r.PassedCount -lt 1) { Write-Error "Pester ran no tests"; exit 1 }'
 
   python:
     uses: sh4i-yurei/ci-workflows/.github/workflows/python.yml@abf03158b1efda671529abb6b5b5c6f430d18fc4

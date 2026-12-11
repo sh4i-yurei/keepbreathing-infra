@@ -153,6 +153,13 @@ def select_jobs(changed_paths, root):
     return False, selected
 
 
+def model_service_selected(paths):
+    """Return whether a changed path belongs to workstation/model-service."""
+    return any(
+        Path(path).parts[:2] == ("workstation", "model-service") for path in paths
+    )
+
+
 def _git(root, *args):
     return subprocess.run(
         ["git", *args], cwd=root, check=True, capture_output=True, text=True
@@ -167,14 +174,17 @@ def main(event_name=None, ref=None, root=None):
         drivers, _ = driver_jobs(root)
         if event_name not in {"push", "pull_request"} or ref == "refs/heads/main":
             full, jobs = True, set(drivers)
+            model_service = True
         else:
             base = _git(root, "merge-base", "HEAD", "origin/main")
             paths = _git(
                 root, "diff", "--no-renames", "--name-only", base, "HEAD"
             ).splitlines()
             full, jobs = select_jobs(paths, root)
+            model_service = full or model_service_selected(paths)
     except Exception:
         full = True
+        model_service = True
         try:
             drivers, _ = driver_jobs(root)
         except Exception:
@@ -184,6 +194,7 @@ def main(event_name=None, ref=None, root=None):
     lines.extend(
         f"{job.replace('-', '_')}={str(job in jobs).lower()}" for job in sorted(drivers)
     )
+    lines.append(f"model_service={str(model_service).lower()}")
     rendered = "\n".join(lines) + "\n"
     with output.open("a") as stream:
         stream.write(rendered)

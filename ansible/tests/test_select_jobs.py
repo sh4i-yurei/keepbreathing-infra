@@ -10,6 +10,8 @@ import yaml
 
 from ci.select_jobs import main, select_jobs
 
+import ci.select_jobs as selector
+
 
 ROOT = Path(__file__).resolve().parents[2]
 JOBS = {
@@ -372,12 +374,12 @@ def test_main_outputs(
     if expected_full:
         assert lines == ["full=true"] + [
             f"{job.replace('-', '_')}=true" for job in sorted(JOBS)
-        ]
+        ] + ["model_service=true"]
     else:
         assert lines == ["full=false"] + [
             f"{job.replace('-', '_')}={'true' if job in {'openbao', 'openbao-backup', 'openbao-client', 'openbao-config'} else 'false'}"
             for job in sorted(JOBS)
-        ]
+        ] + ["model_service=false"]
 
 
 def test_main_selects_readers_of_both_rename_paths(tmp_path, monkeypatch, capsys):
@@ -407,7 +409,7 @@ def test_main_selects_readers_of_both_rename_paths(tmp_path, monkeypatch, capsys
     assert output.read_text().splitlines() == ["full=false"] + [
         f"{job.replace('-', '_')}={'true' if job in {'b2-copy', 'backup-prune', 'baseline-container-account', 'break-glass-sheet', 'engineserv-postgres', 'hub-pull', 'openbao', 'openbao-backup', 'openbao-client', 'openbao-config', 'staging', 'ticket-band', 'vaultwarden-backup', 'web'} else 'false'}"
         for job in sorted(JOBS)
-    ]
+    ] + ["model_service=false"]
     assert capsys.readouterr().out == output.read_text()
 
 
@@ -443,8 +445,75 @@ def test_main_selects_only_changed_driver_dependencies(
     assert output.read_text().splitlines() == ["full=false"] + [
         f"{job.replace('-', '_')}={str(job in selected).lower()}"
         for job in sorted(JOBS)
-    ]
+    ] + ["model_service=false"]
     assert capsys.readouterr().out == output.read_text()
+
+
+@pytest.mark.parametrize(
+    "path", ["workstation/model-service", "workstation/model-service/install.ps1"]
+)
+def test_model_service_selected_accepts_folder_and_contents(path):
+    assert selector.model_service_selected([path]) is True
+
+
+@pytest.mark.parametrize(
+    "paths",
+    [
+        [],
+        ["workstation/model-service-old/install.ps1"],
+        ["workstation/vm-autostart/install.ps1"],
+        ["model-service/install.ps1"],
+    ],
+)
+def test_model_service_selected_rejects_other_paths(paths):
+    assert selector.model_service_selected(paths) is False
+
+
+@pytest.mark.parametrize(
+    "changed_path,expected",
+    [
+        ("workstation/model-service/install.ps1", "true"),
+        ("workstation/vm-autostart/install.ps1", "false"),
+    ],
+)
+def test_main_selects_model_service_from_git_diff(
+    git_repo, tmp_path, monkeypatch, capsys, changed_path, expected
+):
+    git(git_repo, "add", ".")
+    git(git_repo, "commit", "-qm", "baseline dependencies")
+    git(git_repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    changed_file = git_repo / changed_path
+    changed_file.parent.mkdir(parents=True, exist_ok=True)
+    changed_file.write_text("changed\n")
+    git(git_repo, "add", changed_path)
+    git(git_repo, "commit", "-qm", "selected change")
+    output = tmp_path / "output"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+    main("pull_request", "refs/pull/1/merge", git_repo)
+    assert output.read_text().splitlines() == ["full=false"] + [
+        f"{job.replace('-', '_')}=false" for job in sorted(JOBS)
+    ] + [f"model_service={expected}"]
+    assert capsys.readouterr().out == output.read_text()
+
+
+def test_main_full_when_pyproject_and_vm_autostart_change(
+    git_repo, tmp_path, monkeypatch
+):
+    git(git_repo, "add", ".")
+    git(git_repo, "commit", "-qm", "baseline dependencies")
+    git(git_repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    (git_repo / "pyproject.toml").write_text("changed\n")
+    vm_file = git_repo / "workstation/vm-autostart/install.ps1"
+    vm_file.parent.mkdir(parents=True)
+    vm_file.write_text("changed\n")
+    git(git_repo, "add", ".")
+    git(git_repo, "commit", "-qm", "two changes")
+    output = tmp_path / "output"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+    main("pull_request", "refs/pull/1/merge", git_repo)
+    assert output.read_text().splitlines() == ["full=true"] + [
+        f"{job.replace('-', '_')}=true" for job in sorted(JOBS)
+    ] + ["model_service=true"]
 
 
 def test_architecture_describes_branch_and_pull_request_selection():
@@ -474,14 +543,14 @@ def test_main_fails_open_when_selector_raises(git_repo, tmp_path, monkeypatch):
     main("push", "refs/heads/feature", git_repo)
     assert output.read_text().splitlines() == ["full=true"] + [
         f"{job.replace('-', '_')}=true" for job in sorted(JOBS)
-    ]
+    ] + ["model_service=true"]
 
 
 def test_main_fails_open_when_workflow_cannot_be_read(tmp_path, monkeypatch):
     output = tmp_path / "output"
     monkeypatch.setenv("GITHUB_OUTPUT", str(output))
     main("push", "refs/heads/feature", tmp_path)
-    assert output.read_text() == "full=true\n"
+    assert output.read_text() == "full=true\nmodel_service=true\n"
 
 
 def test_main_branch_with_workflow_change_is_full(git_repo, tmp_path, monkeypatch):
@@ -492,7 +561,7 @@ def test_main_branch_with_workflow_change_is_full(git_repo, tmp_path, monkeypatc
     main("push", "refs/heads/feature", git_repo)
     assert output.read_text().splitlines() == ["full=true"] + [
         f"{job.replace('-', '_')}=true" for job in sorted(JOBS)
-    ]
+    ] + ["model_service=true"]
 
 
 def test_main_compares_commits_not_uncommitted_files(git_repo, tmp_path, monkeypatch):
@@ -503,7 +572,7 @@ def test_main_compares_commits_not_uncommitted_files(git_repo, tmp_path, monkeyp
     assert output.read_text().splitlines() == ["full=false"] + [
         f"{job.replace('-', '_')}={'true' if job in {'openbao', 'openbao-backup', 'openbao-client', 'openbao-config'} else 'false'}"
         for job in sorted(JOBS)
-    ]
+    ] + ["model_service=false"]
 
 
 def test_main_uses_repository_root_by_default(tmp_path, monkeypatch):
@@ -512,7 +581,7 @@ def test_main_uses_repository_root_by_default(tmp_path, monkeypatch):
     main("push", "refs/heads/main")
     assert output.read_text().splitlines() == ["full=true"] + [
         f"{job.replace('-', '_')}=true" for job in sorted(JOBS)
-    ]
+    ] + ["model_service=true"]
 
 
 def test_command_entry_writes_full_for_main(git_repo, tmp_path, monkeypatch):
@@ -528,7 +597,7 @@ def test_command_entry_writes_full_for_main(git_repo, tmp_path, monkeypatch):
     runpy.run_path(str(script), run_name="__main__")
     assert output.read_text().splitlines() == ["full=true"] + [
         f"{job.replace('-', '_')}=true" for job in sorted(JOBS)
-    ]
+    ] + ["model_service=true"]
 
 
 def test_repository_command_entry_writes_full_for_main(tmp_path, monkeypatch):
@@ -542,7 +611,7 @@ def test_repository_command_entry_writes_full_for_main(tmp_path, monkeypatch):
     runpy.run_path(str(script), run_name="__main__")
     assert output.read_text().splitlines() == ["full=true"] + [
         f"{job.replace('-', '_')}=true" for job in sorted(JOBS)
-    ]
+    ] + ["model_service=true"]
 
 
 def test_workflow_jobs():
@@ -557,6 +626,7 @@ def test_workflow_jobs():
         "syntax-check",
         "python",
         "hub-rules",
+        "model-service-pester",
     }
     for job in JOBS:
         assert jobs[job]["needs"] == "changes"
@@ -568,3 +638,46 @@ def test_workflow_jobs():
     for job in ("ansible-lint", "syntax-check", "python", "hub-rules"):
         assert "needs" not in jobs[job]
         assert "if" not in jobs[job]
+    assert (
+        jobs["changes"]["outputs"]["model_service"]
+        == "${{ steps.select.outputs.model_service }}"
+    )
+    pester = jobs["model-service-pester"]
+    assert pester["needs"] == "changes"
+    assert pester["if"] == (
+        "${{ !cancelled() && (needs.changes.result != 'success' || "
+        "needs.changes.outputs.full == 'true' || "
+        "needs.changes.outputs.model_service == 'true') }}"
+    )
+    assert pester["runs-on"] == "ubuntu-24.04"
+    assert pester["timeout-minutes"] == "15"
+    assert "continue-on-error" not in pester
+    assert "container" not in pester
+    assert pester["steps"][0]["uses"] == "actions/checkout@v7"
+    assert len(pester["steps"]) == 2
+    run = pester["steps"][1]["run"]
+    for token in (
+        "docker run --rm",
+        '"$PWD/workstation/model-service":/src',
+        "-w /src",
+        "mcr.microsoft.com/powershell@sha256:042240d57ec9e47e511033b92625a8d95875ee5860af3015992c248b58a8be81",
+        "pwsh -NoProfile -Command",
+        '$ErrorActionPreference = "Stop"',
+        "Install-Module Pester -RequiredVersion 5.7.1",
+        "Install-Module powershell-yaml -RequiredVersion 0.4.12",
+        "Invoke-Pester -Path ./tests -CI -PassThru",
+        "$r.PassedCount -lt 1",
+        "exit 1",
+    ):
+        assert token in run
+    assert "|| true" not in run
+    assert "|" not in run
+    assert "tests/model-service-pester/run.sh" not in run
+
+
+def test_model_service_is_not_a_driver_job():
+    from ci.select_jobs import driver_jobs
+
+    drivers, _ = driver_jobs(ROOT)
+    assert "model-service-pester" not in drivers
+    assert "model_service" not in {job.replace("-", "_") for job in drivers}

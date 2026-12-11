@@ -280,6 +280,18 @@ Describe 'VM autostart module' {
         $message | Should Match 'VaultServ.*Nonexistent host networking interface'
     }
 
+    It 'lets the injected clock decide the start budget' {
+        $env:VM_AUTOSTART_SCENARIO = 'state-poweroff'
+        $single = $script:config.Clone(); $single.ManagedVms = @('hub'); $single.StartTimeoutSeconds = 10
+        $message = $null
+
+        try { Start-ManagedVms -Config $single -VBoxManagePath $fakeVBoxManage -DelayAction {} -ElapsedSecondsAction { 10 } | Out-Null }
+        catch { $message = $_.Exception.Message }
+
+        (Test-Path -LiteralPath (Join-Path $script:fakeRoot 'hub.log')) | Should Be $false
+        $message | Should Match 'VBoxManage could not start within 10 seconds: hub'
+    }
+
     It 'treats a timed-out status check as still running and falls through to save' {
         $env:VM_AUTOSTART_SCENARIO = 'hung-status'
         $single = $script:config.Clone(); $single.ManagedVms = @('hub')

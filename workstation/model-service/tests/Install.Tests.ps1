@@ -115,7 +115,7 @@ n=0
 if [ -f "$FAKE_TAILSCALE_DIR/count" ]; then n=$(cat "$FAKE_TAILSCALE_DIR/count"); fi
 n=$((n + 1))
 printf '%s\n' "$n" > "$FAKE_TAILSCALE_DIR/count"
-if [ -f "$FAKE_TAILSCALE_DIR/sleep.$n" ]; then sleep 30 & wait; fi
+if [ -f "$FAKE_TAILSCALE_DIR/sleep.$n" ]; then sleep 30 & child=$!; printf '%s\n' "$child" > "$FAKE_TAILSCALE_DIR/child.$n"; wait; fi
 if [ -f "$FAKE_TAILSCALE_DIR/resp.$n" ]; then cat "$FAKE_TAILSCALE_DIR/resp.$n"; fi
 if [ -f "$FAKE_TAILSCALE_DIR/err.$n" ]; then cat "$FAKE_TAILSCALE_DIR/err.$n" >&2; fi
 if [ -f "$FAKE_TAILSCALE_DIR/exit.$n" ]; then exit "$(cat "$FAKE_TAILSCALE_DIR/exit.$n")"; fi
@@ -764,8 +764,17 @@ Describe 'Tailscale Serve publishing' {
     It 'P18 parses stdout JSON despite a stderr warning' {
         $dir = New-FakeTailscale $f
         Set-FakeResponse $dir 1 '{}' 'Warning: client version differs'
-        { Invoke-Install $f } | Should -Not -Throw
+        $output = @(Invoke-Install $f)
+        ($output -join ' ') | Should -Not -Match 'Warning:'
         (Get-FakeCalls $dir) | Should -Contain 'serve status --json'
+    }
+    It 'P18 publishes with a stderr warning on the first status call' {
+        Set-Publish $f $true; $dir = New-FakeTailscale $f
+        Set-FakeResponse $dir 1 '{}' 'Warning: client version differs'
+        Set-FakeResponse $dir 3 ((New-ServeStatus).Config | ConvertTo-Json -Depth 10 -Compress)
+        $output = @(Invoke-Install $f)
+        $output | Should -Contain 'Published http://127.0.0.1:8410 at https port 443.'
+        (Get-FakeCalls $dir) | Should -Contain 'serve --bg --yes --https=443 http://127.0.0.1:8410'
     }
     It 'P19 kills a hung Serve command tree within the requested timeout' {
         Set-Publish $f $true; $dir = New-FakeTailscale $f
@@ -773,6 +782,15 @@ Describe 'Tailscale Serve publishing' {
         $f.Params.ServeTimeoutSeconds = 2
         $clock = [Diagnostics.Stopwatch]::StartNew()
         { Invoke-Install $f } | Should -Throw '*did not finish within 2 seconds*'
+        $childPid = [int] (Get-Content (Join-Path $dir 'child.2') -Raw)
+        $stopped = $false
+        for ($i = 0; $i -lt 20; $i++) {
+            $procFile = "/proc/$childPid/stat"
+            if (-not (Test-Path $procFile) -or (Get-Content $procFile -Raw).Split(' ')[2] -eq 'Z') { $stopped = $true; break }
+            Start-Sleep -Milliseconds 100
+        }
+        try { $stopped | Should -BeTrue }
+        finally { if (-not $stopped) { Stop-Process -Id $childPid -Force -ErrorAction SilentlyContinue } }
         $clock.Elapsed.TotalSeconds | Should -BeLessThan 10
     }
     It 'P16 never invokes Tailscale reset, clear, up or down in any fake call log' {

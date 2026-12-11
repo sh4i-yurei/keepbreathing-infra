@@ -10,7 +10,9 @@ param(
     [scriptblock] $RegisterAction, [scriptblock] $StartAction, [scriptblock] $StopAction,
     [scriptblock] $RemoveAction, [scriptblock] $ProcessQueryAction, [scriptblock] $VersionAction,
     [scriptblock] $EmbedCheckAction, [scriptblock] $PermissionsAction, [scriptblock] $RenameAction,
-    [scriptblock] $SleepAction, [scriptblock] $CopyAction
+    [scriptblock] $SleepAction, [scriptblock] $CopyAction,
+    [scriptblock] $ServeStatusAction, [scriptblock] $ServeSetAction, [scriptblock] $ServeOffAction,
+    [int] $ServeTimeoutSeconds = 90
 )
 
 $ErrorActionPreference = 'Stop'
@@ -35,6 +37,119 @@ if (-not $PermissionsAction) { $PermissionsAction = { param($path, $rules) $acl 
 if (-not $RenameAction) { $RenameAction = { param($from, $to) Move-Item -LiteralPath $from -Destination $to } }
 if (-not $SleepAction) { $SleepAction = { param($seconds) Start-Sleep -Seconds $seconds } }
 if (-not $CopyAction) { $CopyAction = { param($from, $to) Copy-Item -LiteralPath $from -Destination $to -Force } }
+
+function Invoke-Tailscale([string[]] $words) {
+    $command = Get-Command tailscale -ErrorAction SilentlyContinue
+    if (-not $command) { throw 'Tailscale is not installed.' }
+    $start = [Diagnostics.ProcessStartInfo]::new()
+    $start.FileName = $command.Source
+    foreach ($word in $words) { $null = $start.ArgumentList.Add($word) }
+    $start.UseShellExecute = $false
+    $start.RedirectStandardOutput = $true
+    $start.RedirectStandardError = $true
+    $process = [Diagnostics.Process]::new()
+    $process.StartInfo = $start
+    try {
+        $null = $process.Start()
+        $stdout = $process.StandardOutput.ReadToEndAsync()
+        $stderr = $process.StandardError.ReadToEndAsync()
+        if (-not $process.WaitForExit($ServeTimeoutSeconds * 1000)) {
+            $process.Kill($true)
+            $process.WaitForExit()
+            throw "tailscale $($words -join ' ') did not finish within $ServeTimeoutSeconds seconds."
+        }
+        $out = $stdout.GetAwaiter().GetResult()
+        $err = $stderr.GetAwaiter().GetResult()
+        if ($process.ExitCode -ne 0) { throw "tailscale $($words -join ' ') failed: $out $err" }
+        @{ Stdout = $out; Stderr = $err }
+    } finally { $process.Dispose() }
+}
+if (-not $ServeStatusAction) {
+    $ServeStatusAction = {
+        if (-not (Get-Command tailscale -ErrorAction SilentlyContinue)) { return @{ Installed = $false; Config = $null; DnsName = '' } }
+        $served = Invoke-Tailscale @('serve', 'status', '--json')
+        $rawConfig = $served.Stdout.Trim()
+        $serveConfig = if ($rawConfig -and $rawConfig -ne 'null') { ConvertFrom-Json -InputObject $rawConfig -AsHashtable } else { @{} }
+        if (-not $serveConfig) { $serveConfig = @{} }
+        $status = Invoke-Tailscale @('status', '--json', '--peers=false')
+        $node = ConvertFrom-Json -InputObject $status.Stdout -AsHashtable
+        @{ Installed = $true; Config = $serveConfig; DnsName = ([string] $node.Self.DNSName).TrimEnd('.') }
+    }
+}
+if (-not $ServeSetAction) { $ServeSetAction = { param($port, $target) $null = Invoke-Tailscale @('serve', '--bg', '--yes', "--https=$port", $target) } }
+if (-not $ServeOffAction) { $ServeOffAction = { param($port) $null = Invoke-Tailscale @('serve', '--yes', "--https=$port", 'off') } }
+
+function Get-ServeField($object, [string] $key) {
+    if ($null -eq $object) { return $null }
+    if ($object -is [Collections.IDictionary]) { return $object[$key] }
+    $property = $object.PSObject.Properties[$key]
+    if ($property) { return $property.Value }
+    $null
+}
+function Get-ServeKeys($object) {
+    if ($null -eq $object) { return @() }
+    if ($object -is [Collections.IDictionary]) { return @($object.Keys) }
+    @($object.PSObject.Properties.Name)
+}
+function Get-ServePortState($status, [int] $port, [string] $target) {
+    $cfg = $status.Config
+    $tcp = Get-ServeField (Get-ServeField $cfg 'TCP') "$port"
+    $web = Get-ServeField $cfg 'Web'
+    $keys = @(Get-ServeKeys $web | Where-Object { $_.EndsWith(":$port", [StringComparison]::OrdinalIgnoreCase) })
+    if ($null -eq $tcp -and $keys.Count -eq 0) { return 'none' }
+    if ($null -eq $tcp -or $keys.Count -ne 1) { return 'other' }
+    $hostKey = [string] $keys[0]
+    $servedHost = $hostKey.Substring(0, $hostKey.Length - ":$port".Length)
+    if (-not $servedHost.Equals(([string] $status.DnsName).TrimEnd('.'), [StringComparison]::OrdinalIgnoreCase)) { return 'other' }
+    if ((Get-ServeField $tcp 'HTTPS') -ne $true -or (Get-ServeField $tcp 'HTTP') -eq $true -or (Get-ServeField $tcp 'TCPForward')) { return 'other' }
+    $handlers = Get-ServeField (Get-ServeField $web $hostKey) 'Handlers'
+    $mounts = @(Get-ServeKeys $handlers)
+    if ($mounts.Count -ne 1 -or $mounts[0] -ne '/') { return 'other' }
+    $handler = Get-ServeField $handlers '/'
+    if ((Get-ServeField $handler 'Proxy') -cne $target -or (Get-ServeField $handler 'Path') -or (Get-ServeField $handler 'Text')) { return 'other' }
+    if ((Get-ServeField (Get-ServeField $cfg 'AllowFunnel') $hostKey) -eq $true) { return 'other' }
+    'ours'
+}
+function Sync-Serve([switch] $ForUninstall) {
+    $publish = Get-ServeField $config 'Publish'
+    $enabled = -not $ForUninstall -and (Get-ServeField $publish 'Enabled') -eq $true
+    $portValue = Get-ServeField $publish 'HttpsPort'
+    $port = if ($portValue) { [int] $portValue } else { 443 }
+    $target = "http://127.0.0.1:$($config.ListenPort)"
+    try { $status = & $ServeStatusAction }
+    catch {
+        if ($ForUninstall) { "Warning: Tailscale Serve may still publish port $port; remove it with: tailscale serve --yes --https=$port off"; return }
+        if (-not $enabled) { "Warning: could not read Tailscale Serve status: $_. Nothing changed."; return }
+        throw
+    }
+    if (-not $status.Installed) {
+        if ($enabled) { throw 'Tailscale is not installed; Publish.Enabled needs it.' }
+        return
+    }
+    $portState = Get-ServePortState $status $port $target
+    if ($ForUninstall) {
+        if ($portState -eq 'ours') {
+            try {
+                & $ServeOffAction $port
+                $after = & $ServeStatusAction
+                if (-not $after.Installed -or (Get-ServePortState $after $port $target) -ne 'none') { throw "Tailscale Serve may still publish port $port." }
+            } catch { "Warning: Tailscale Serve may still publish port $port; remove it with: tailscale serve --yes --https=$port off" }
+        }
+        return
+    }
+    if ($enabled) {
+        if ($portState -eq 'ours') { "Tailscale Serve already publishes $target on port $port."; return }
+        if ($portState -eq 'other') { throw "Port $port is already served by Tailscale Serve for something else; not changing it. Status: $($status.Config | ConvertTo-Json -Depth 20 -Compress)" }
+        & $ServeSetAction $port $target
+        $after = & $ServeStatusAction
+        if (-not $after.Installed -or (Get-ServePortState $after $port $target) -ne 'ours') { throw "Tailscale Serve did not publish $target on port $port." }
+        "Published $target at https port $port."
+    } elseif ($portState -eq 'ours') {
+        & $ServeOffAction $port
+        $after = & $ServeStatusAction
+        if (-not $after.Installed -or (Get-ServePortState $after $port $target) -ne 'none') { throw "Tailscale Serve may still publish port $port." }
+    }
+}
 
 function Get-Hash([string] $path) { [string] (& $HashAction $path) }
 function Save-Manifest($value) { $value | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $manifestPath -Encoding utf8 }
@@ -146,6 +261,7 @@ $ModelRoot = [IO.Path]::GetFullPath($ModelRoot).TrimEnd([IO.Path]::DirectorySepa
 $CacheRoot = [IO.Path]::GetFullPath($CacheRoot).TrimEnd([IO.Path]::DirectorySeparatorChar)
 $manifestPath = Join-Path $DestinationRoot 'install-manifest.json'
 $llamaRoot = Join-Path $DestinationRoot 'bin/llama.cpp'
+$config = Import-PowerShellDataFile -LiteralPath $ConfigPath
 if ($Uninstall) {
     $dest = $DestinationRoot + [IO.Path]::DirectorySeparatorChar
     foreach ($root in @($ModelRoot, $CacheRoot)) {
@@ -153,12 +269,12 @@ if ($Uninstall) {
         if ($DestinationRoot -eq $root -or $dest.StartsWith($protected, [StringComparison]::OrdinalIgnoreCase) -or $protected.StartsWith($dest, [StringComparison]::OrdinalIgnoreCase)) { throw "Unsafe uninstall destination: $DestinationRoot" }
     }
     if ($DestinationRoot -eq [IO.Path]::GetPathRoot($DestinationRoot) -or -not (Test-Path -LiteralPath $manifestPath)) { throw "Unsafe uninstall destination: $DestinationRoot" }
+    Sync-Serve -ForUninstall
     if ((& $ServiceQueryAction $service) -ne 'Absent') { Stop-ManagedService $llamaRoot; & $RemoveAction $service }
     Remove-Item -LiteralPath $DestinationRoot -Recurse -Force
     return
 }
 
-$config = Import-PowerShellDataFile -LiteralPath $ConfigPath
 $pinPaths = @{}
 foreach ($name in @('WinSW', 'Swap', 'Llama', 'Cudart')) { $pinPaths[$name] = Get-Pin $config.Downloads[$name] $CacheRoot }
 foreach ($role in @('embed', 'rerank', 'gen')) {
@@ -196,7 +312,7 @@ $newConfig = -not $manifest -or $manifest.ConfigHash -ne $yamlHash -or -not (Tes
 $liveXml = Join-Path $DestinationRoot "$service.xml"
 $newXml = -not $manifest -or $manifest.XmlHash -ne $xmlHash -or -not (Test-Path -LiteralPath $liveXml) -or (Get-Hash $liveXml) -ne $xmlHash
 $pinChange = -not $manifest -or @($pins.Keys | Where-Object { $manifest.Pins.$_.Hash -ne $pins[$_].Hash }).Count -gt 0
-if ($manifest -and $manifest.State -eq 'complete' -and -not ($pinChange -or $newConfig -or $newXml)) { 'No changes required.'; return }
+if ($manifest -and $manifest.State -eq 'complete' -and -not ($pinChange -or $newConfig -or $newXml)) { Sync-Serve; 'No changes required.'; return }
 
 if (-not (Test-Path -LiteralPath $DestinationRoot)) { New-Item -ItemType Directory -Path $DestinationRoot -Force | Out-Null }
 & $PermissionsAction $DestinationRoot @('SYSTEM:FullControl', 'Administrators:FullControl', 'Users:Read', 'Inheritance:Disabled')
@@ -257,3 +373,4 @@ $manifest.XmlHash = $xmlHash; $manifest.ConfigHash = $yamlHash; $manifest.State 
 Save-Manifest $manifest
 if (Test-Path -LiteralPath (Join-Path $llamaRoot 'previous')) { Remove-Item -LiteralPath (Join-Path $llamaRoot 'previous') -Recurse -Force }
 if ($newSwap) { foreach ($folder in @(Get-ChildItem -LiteralPath (Join-Path $DestinationRoot 'bin/llama-swap') -Directory)) { if ($folder.Name -ne $config.Downloads.Swap.Version) { Remove-Item -LiteralPath $folder.FullName -Recurse -Force } } }
+Sync-Serve

@@ -14,6 +14,12 @@ After a failed pin change, the manifest remains `partial`; the next run retries 
 
 The default program destination is `C:\ProgramData\keepbreathing\model-service`; model files and downloads are under `D:\model-service\models` and `D:\model-service\dl`. Use `-DestinationRoot`, `-ModelRoot`, and `-CacheRoot` to override them. `./install.ps1 -Uninstall` removes only the service and program destination, retaining the models and cache.
 
+## Publishing on the tailnet
+
+`config.psd1` has `Publish = @{ Enabled = $false; HttpsPort = 443 }`. The installer keeps llama-swap bound to localhost and, when publishing is enabled, uses node-level Tailscale Serve to make it available at `https://wsopticon1.tail4cf2f3.ts.net`. This setting stays off until the infrastructure-as-code owner confirms that the grant restricting port 443 to the intended devices is live. Do not merge `Enabled = $true` before that confirmation.
+
+To stop publishing, set `Publish.Enabled = $false` and run `./install.ps1` again. The installer removes a port mapping only when the live Serve status shows exactly its own single proxy handler. If a status read fails after a change, the installer reports the unconfirmed result. Inspect `tailscale serve status --json`; if the installer refuses the port or cannot confirm removal, remove the mapping manually with `tailscale serve --yes --https=443 off` after checking what occupies that port. Never use `tailscale serve reset` on this machine: it removes every Serve mapping on the node.
+
 After a pin change, check that `wms-llama-swap` is running and send a request to the `embed` role through `http://127.0.0.1:8410/v1/embeddings`. The installer itself makes that request for a new llama.cpp build. The owner's Windows checks also verify the NVIDIA profile and service behavior after restart; those checks are outside the local Pester suite.
 
 The service relies on one NVIDIA Control Panel setting, because without it the driver silently spills a model that does not fit into system memory and generation slows sharply. Under Manage 3D settings, Program Settings, the program `C:\ProgramData\keepbreathing\model-service\bin\llama.cpp\current\llama-server.exe` has CUDA - Sysmem Fallback Policy set to Prefer No Sysmem Fallback. It has not been shown that the setting survives a pin change that replaces that file, so after every llama.cpp pin change, open the panel and apply the setting to that program again before relying on the service.

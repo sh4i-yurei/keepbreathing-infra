@@ -264,3 +264,7 @@
   reason: "The timestamp group contains only an optional sign and ASCII digits, so X cannot be its first character. Adding X to the sign check has no public effect."
 - mutant: ansible.filter_plugins.podman_container_states.x_podman_container_states__mutmut_55
   reason: "The validated label body can have only blanks and tabs at its edges, so stripping all whitespace removes the same characters as stripping blanks and tabs."
+- mutant: ci.select_jobs.x_main__mutmut_23
+  reason: "For a main push or other full event, assigning None raises inside the fail-open try block. The exception branch then assigns full=true, model_service=true and every driver=true, exactly the same output and exit status as the original branch for a stable repository input. Distinguishing the extra driver_jobs call would pin internal call count."
+- mutant: ci.select_jobs.x_main__mutmut_25
+  reason: "For a main push or other full event, set(None) raises inside the fail-open try block. The exception branch then assigns full=true, model_service=true and every driver=true, exactly the same output and exit status as the original branch for a stable repository input. Distinguishing the extra driver_jobs call would pin internal call count."

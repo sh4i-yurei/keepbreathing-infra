@@ -10,6 +10,9 @@
 	// My laptop, named so the tests don't carry my login.
 	"hosts": {
 		"laptop": "100.109.30.18",
+		// The workstation, WSOPTICON1. It stays untagged, so it keeps my user and its own reach
+		// through the grants for my devices. Workstation model service decision 3.
+		"workstation": "100.116.181.55",
 	},
 
 	// Define the tags which can be applied to devices and by which users.
@@ -80,6 +83,14 @@
 			"src": ["autogroup:member"],
 			"dst": ["tag:engine"],
 			"ip":  ["5432"],
+		},
+
+		// The Workstation model service: llama-swap behind Tailscale Serve on the workstation, for
+		// my own devices and EngineServ, on HTTPS only. Workstation model service decision 3.
+		{
+			"src": ["autogroup:member", "tag:engine"],
+			"dst": ["workstation"],
+			"ip":  ["443"],
 		},
 
 		// node_exporter: the hub scrapes port 9100 on every machine with host metrics.
@@ -282,6 +293,7 @@
 				"100.116.181.55:22", "100.116.219.6:22",
 				"tag:house-test:22",
 				"tag:hub:2222", "tag:vault:2222", "tag:bastion:2222", "tag:engine:2222",
+				"workstation:443",
 			],
 			"deny": [
 				"10.128.0.3:22", "tag:staging:22", "tag:hub:5432", "svc:tofu-state:443",
@@ -305,7 +317,7 @@
 				"svc:backup:443", "100.116.219.6:443",
 				"100.116.181.55:9100", "100.116.181.55:19531", "100.116.219.6:9882",
 				"tag:vault:22", "tag:staging:22", "tag:house-test:22", "tag:engine:5432",
-				"tag:vault:2222",
+				"tag:vault:2222", "workstation:443",
 			],
 		},
 		// vaultserv.
@@ -316,26 +328,27 @@
 				"svc:vault:443", "svc:ntfy:443", "svc:grafana:443", "svc:openbao:443",
 				"svc:tofu-state:443", "100.116.219.6:443",
 				"10.128.0.3:9100", "100.116.219.6:19531", "10.128.0.3:9882", "10.128.0.3:22",
+				"workstation:443",
 			],
 		},
 		// EngineServ.
 		{
 			"src":    "tag:engine",
-			"accept": ["svc:openbao:443", "svc:backup:443"],
-			"deny":   ["100.116.219.6:443", "tag:hub:22"],
+			"accept": ["svc:openbao:443", "svc:backup:443", "workstation:443"],
+			"deny":   ["100.116.219.6:443", "tag:hub:22", "workstation:22"],
 		},
 		// Infrastructure as code's jobs.
 		{
 			"src":    "tag:iac-runner",
 			"accept": ["svc:openbao:443", "svc:tofu-state:443", "tag:staging:22"],
-			"deny":   ["100.116.219.6:443", "tag:hub:22"],
+			"deny":   ["100.116.219.6:443", "tag:hub:22", "workstation:443"],
 		},
 		// A throwaway house VM reaches nothing.
 		{
 			"src":  "tag:house-test",
 			"deny": [
 				"svc:openbao:443", "svc:tofu-state:443",
-				"tag:hub:22", "10.128.0.3:22", "100.116.181.55:22",
+				"tag:hub:22", "10.128.0.3:22", "100.116.181.55:22", "workstation:443",
 			],
 		},
 	],

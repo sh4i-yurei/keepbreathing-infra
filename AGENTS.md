@@ -21,8 +21,8 @@ Run the Python tests from the repository root inside `dev`:
 - `python3 -m pytest ansible/tests`
 
 CI in `.github/workflows/ci.yml` runs these checks on every pull request and on every push to `main`.
-The `main` ruleset requires the lint and syntax jobs by name. Report the
-checks you actually ran, with their output.
+The `main` ruleset requires `ansible-lint`, `syntax-check`, `python / checks` and `tailscale / checks` by name.
+Report the checks you actually ran, with their output.
 
 ## Live runs
 

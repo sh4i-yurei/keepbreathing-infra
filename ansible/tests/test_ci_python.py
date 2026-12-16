@@ -33,6 +33,18 @@ COLLECTION_JOBS = (
 )
 INSTALL = "ansible-galaxy collection install -r collections/requirements.yml"
 CACHE_KEY = "${{ runner.os }}-ansible-collections-${{ hashFiles('ansible/collections/requirements.yml') }}"
+REQUIRED_CHECKS = (
+    "The `main` ruleset requires `ansible-lint`, `syntax-check`, "
+    "`python / checks` and `tailscale / checks` by name."
+)
+
+
+def architecture_row(piece):
+    return next(
+        line.split(" | ")
+        for line in (ROOT / "ARCHITECTURE.md").read_text().splitlines()
+        if line.startswith(f"| `{piece}` |")
+    )
 
 
 def workflow():
@@ -126,6 +138,41 @@ def test_docs_describe_pull_request_and_main_trigger() -> None:
     )
     assert "branch push" not in agents
     assert "branch push" not in row
+
+
+def test_docs_name_every_required_check():
+    agents = " ".join((ROOT / "AGENTS.md").read_text().split())
+    interface = architecture_row(".github/workflows/ci.yml")[2]
+    assert REQUIRED_CHECKS in agents
+    assert "requires the lint and syntax jobs" not in agents
+    assert interface.startswith(REQUIRED_CHECKS)
+
+
+def test_ci_row_names_what_fails_each_kind_of_job():
+    row = architecture_row(".github/workflows/ci.yml")
+    assert (
+        "The `tailscale` job checks every grant in `tailscale/policy.hujson` "
+        "against Tailscale's validate endpoint on every pull request and "
+        "every push to `main`."
+    ) in row[1]
+    assert row[3] == (
+        "A role, backup, restore or refusal-check regression fails its job; "
+        "an alert rule, rule test, Alertmanager configuration or route, or "
+        "Alloy relabel regression fails `hub-rules`; and a policy Tailscale "
+        "refuses, a failing policy test, or a grant whose deleted or widened "
+        "copy no test catches fails `tailscale`."
+    )
+
+
+def test_policy_row_says_ci_checks_the_policy():
+    row = architecture_row("tailscale/policy.hujson")
+    assert row[2].endswith(
+        "The `tailscale` CI job validates it and checks every grant's deleted "
+        "and widened copies on every pull request and every push to `main`."
+    )
+    assert row[3].endswith(
+        "A grant no test catches when deleted or widened fails that job."
+    )
 
 
 def test_python_job_and_pull_request_trigger() -> None:

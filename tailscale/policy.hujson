@@ -3,9 +3,15 @@
 //
 // Machines are tagged, people are members. Tailscale SSH is the way into every tagged
 // machine, as keepbreath0, in check mode: tailnet identity plus a fresh browser
-// confirmation. The first grant still allows every connection; tightening it is the
-// monitoring project's work, once the hub knows what it needs to reach.
+// confirmation. Nothing is allowed unless a grant below names it, and the tests at the end
+// check both what must work and what must stay refused. Infrastructure as code decisions
+// #102 and #118.
 {
+	// My laptop, named so the tests don't carry my login.
+	"hosts": {
+		"laptop": "100.109.30.18",
+	},
+
 	// Define the tags which can be applied to devices and by which users.
 	// "tagOwners": {
 	//   "tag:example": ["autogroup:admin"],
@@ -14,14 +20,6 @@
 	// Define grants that govern access for users, groups, autogroups, tags,
 	// Tailscale IP addresses, and subnet ranges.
 	"grants": [
-		// Allow all connections.
-		// Comment this section out if you want to define specific restrictions.
-		{
-			"src": ["*"],
-			"dst": ["*"],
-			"ip":  ["*"],
-		},
-
 		// Vaultwarden: my own devices (laptop, phone), and the hub for Gatus's check of /alive.
 		// Monitoring and alerting decision #31.
 		{
@@ -38,9 +36,10 @@
 			"ip":  ["443"],
 		},
 
-		// Grafana: my own devices (laptop, phone). Monitoring and alerting decisions #16 and #18.
+		// Grafana: my own devices (laptop, phone), and the hub for Gatus's health check.
+		// Monitoring and alerting decisions #16 and #18; Infrastructure as code decision #118.
 		{
-			"src": ["autogroup:member"],
+			"src": ["autogroup:member", "tag:hub"],
 			"dst": ["svc:grafana"],
 			"ip":  ["443"],
 		},
@@ -52,9 +51,10 @@
 			"ip":  ["443"],
 		},
 
-		// OpenBao: the hub itself, for the services that run on it. OpenBao on the hub decision #16.
+		// OpenBao: the hub itself, for the services that run on it, and my own devices, to put
+		// secrets in. OpenBao on the hub decision #16; Infrastructure as code decision #118.
 		{
-			"src": ["tag:hub"],
+			"src": ["autogroup:member", "tag:hub"],
 			"dst": ["svc:openbao"],
 			"ip":  ["443"],
 		},
@@ -104,6 +104,56 @@
 			"src": ["tag:hub"],
 			"dst": ["tag:vault", "tag:bastion", "tag:engine", "10.128.0.3"],
 			"ip":  ["9882"],
+		},
+
+		// SSH: my own devices into every tagged server, for Tailscale SSH, and into my own
+		// untagged machines (the workstation, almaserv) for ordinary SSH. An SSH rule alone
+		// doesn't open the port. Infrastructure as code decision #118.
+		{
+			"src": ["autogroup:member"],
+			"dst": ["tag:hub", "tag:vault", "tag:bastion", "tag:engine", "autogroup:self"],
+			"ip":  ["22"],
+		},
+
+		// The hub's nightly pull from web and mail, through control's subnet route.
+		// Infrastructure as code decision #118.
+		{
+			"src": ["tag:hub"],
+			"dst": ["10.128.0.3", "10.128.0.4"],
+			"ip":  ["22"],
+		},
+
+		// OpenTofu's state store: the hub, which serves it, and Infrastructure as code's jobs.
+		// Infrastructure as code decisions #118 and #158.
+		{
+			"src": ["tag:hub", "tag:iac-runner"],
+			"dst": ["svc:tofu-state"],
+			"ip":  ["443"],
+		},
+
+		// Infrastructure as code's jobs reach the staging machines they make.
+		// Infrastructure as code decision #118.
+		{
+			"src": ["tag:iac-runner"],
+			"dst": ["tag:staging"],
+			"ip":  ["22"],
+		},
+
+		// A throwaway VM proving a house image: my laptop runs the verify over SSH.
+		// Infrastructure as code decision #121.
+		{
+			"src": ["autogroup:member"],
+			"dst": ["tag:house-test"],
+			"ip":  ["22"],
+		},
+
+		// The diagnosis account's own sshd, from my laptop only, on the four servers the
+		// tailnet reaches. Tailscale SSH on port 22 stays for my own logins.
+		// Work system decision #30; Infrastructure as code decision #118.
+		{
+			"src": ["laptop"],
+			"dst": ["tag:hub", "tag:vault", "tag:bastion", "tag:engine"],
+			"ip":  ["2222"],
 		},
 
 		// Allow users in "group:example" to access "tag:example", but only from
@@ -190,6 +240,9 @@
 		// Infrastructure as code's short-lived staging machines. The runners mint their keys,
 		// so tag:iac-runner owns the tag. Infrastructure as code decision #63.
 		"tag:staging": ["tag:iac-runner"],
+
+		// Throwaway VMs that prove a house image. Infrastructure as code decision #121.
+		"tag:house-test": ["autogroup:admin"],
 	},
 
 	// Machines tagged tag:hub are approved automatically to serve the hub's Services, so a
@@ -201,6 +254,7 @@
 			"svc:ntfy":    ["tag:hub"],
 			"svc:backup":  ["tag:hub"],
 			"svc:openbao": ["tag:hub"],
+			"svc:tofu-state": ["tag:hub"],
 		},
 	},
 
@@ -214,13 +268,95 @@
 		},
 	],
 
-	// Test access rules every time they're saved. While the first grant allows every connection,
-	// a test that something is refused can't pass, so these check only what must work. The refusal
-	// tests come with the grant that replaces allow-all.
+	// Test access rules every time they're saved. Each grant has a test that only it passes, so
+	// deleting it fails a test, and a refusal test that fails if its source or its destination
+	// is widened to everything. CI's mutation check proves both (Testing standard, tailnet row).
 	"tests": [
+		// My laptop.
+		{
+			"src":    "laptop",
+			"accept": [
+				"svc:vault:443", "svc:ntfy:443", "svc:grafana:443", "svc:openbao:443",
+				"tag:engine:5432",
+				"tag:hub:22", "tag:vault:22", "tag:bastion:22", "tag:engine:22",
+				"100.116.181.55:22", "100.116.219.6:22",
+				"tag:house-test:22",
+				"tag:hub:2222", "tag:vault:2222", "tag:bastion:2222", "tag:engine:2222",
+			],
+			"deny": [
+				"10.128.0.3:22", "tag:staging:22", "tag:hub:5432", "svc:tofu-state:443",
+				"100.116.219.6:2222", "100.116.181.55:2222",
+			],
+		},
+		// The hub.
 		{
 			"src":    "tag:hub",
-			"accept": ["tag:engine:9100", "tag:engine:19531", "tag:engine:9882"],
+			"accept": [
+				"svc:vault:443", "svc:ntfy:443", "svc:grafana:443", "svc:openbao:443",
+				"svc:tofu-state:443",
+				"tag:vault:9100", "tag:bastion:9100", "tag:engine:9100",
+				"100.116.219.6:9100", "10.128.0.3:9100", "10.128.0.4:9100",
+				"tag:vault:19531", "tag:bastion:19531", "tag:engine:19531",
+				"100.116.219.6:19531", "10.128.0.3:19531", "10.128.0.4:19531",
+				"tag:vault:9882", "tag:bastion:9882", "tag:engine:9882", "10.128.0.3:9882",
+				"10.128.0.3:22", "10.128.0.4:22",
+			],
+			"deny": [
+				"svc:backup:443", "100.116.219.6:443",
+				"100.116.181.55:9100", "100.116.181.55:19531", "100.116.219.6:9882",
+				"tag:vault:22", "tag:staging:22", "tag:house-test:22", "tag:engine:5432",
+				"tag:vault:2222",
+			],
+		},
+		// vaultserv.
+		{
+			"src":    "tag:vault",
+			"accept": ["svc:backup:443"],
+			"deny": [
+				"svc:vault:443", "svc:ntfy:443", "svc:grafana:443", "svc:openbao:443",
+				"svc:tofu-state:443", "100.116.219.6:443",
+				"10.128.0.3:9100", "100.116.219.6:19531", "10.128.0.3:9882", "10.128.0.3:22",
+			],
+		},
+		// EngineServ.
+		{
+			"src":    "tag:engine",
+			"accept": ["svc:openbao:443", "svc:backup:443"],
+			"deny":   ["100.116.219.6:443", "tag:hub:22"],
+		},
+		// Infrastructure as code's jobs.
+		{
+			"src":    "tag:iac-runner",
+			"accept": ["svc:openbao:443", "svc:tofu-state:443", "tag:staging:22"],
+			"deny":   ["100.116.219.6:443", "tag:hub:22"],
+		},
+		// A throwaway house VM reaches nothing.
+		{
+			"src":  "tag:house-test",
+			"deny": [
+				"svc:openbao:443", "svc:tofu-state:443",
+				"tag:hub:22", "10.128.0.3:22", "100.116.181.55:22",
+			],
+		},
+	],
+
+	// Test Tailscale SSH every time the policy is saved: each SSH rule lets in only whom it names.
+	"sshTests": [
+		{
+			"src":   "laptop",
+			"dst":   ["tag:hub", "tag:vault", "tag:bastion", "tag:engine"],
+			"check": ["keepbreath0"],
+			"deny":  ["root"],
+		},
+		{
+			"src":   "laptop",
+			"dst":   ["laptop"],
+			"check": ["root"],
+		},
+		{
+			"src":  "tag:hub",
+			"dst":  ["tag:vault"],
+			"deny": ["keepbreath0", "root"],
 		},
 	],
 }

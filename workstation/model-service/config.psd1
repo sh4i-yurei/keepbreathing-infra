@@ -14,5 +14,5 @@
     HealthCheckTimeout = 120
     ListenPort = 8410
     StartPort = 5800
-    Publish = @{ Enabled = $false; HttpsPort = 443 }
+    Publish = @{ Enabled = $true; HttpsPort = 443 }
 }

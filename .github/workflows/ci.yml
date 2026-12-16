@@ -1413,6 +1413,18 @@ jobs:
       system_packages: '["podman"]'
       install_command: python -m pip install -r requirements.txt pytest==9.1.1 pytest-cov==7.1.0 && ansible-galaxy collection install -r ansible/collections/requirements.yml
 
+  tailscale:
+    permissions:
+      contents: read
+      id-token: write
+    uses: sh4i-yurei/ci-workflows/.github/workflows/tailscale.yml@abf03158b1efda671529abb6b5b5c6f430d18fc4
+    with:
+      policy_file: tailscale/policy.hujson
+    secrets:
+      TS_OAUTH_ID: TJqYefgm8i11CNTRL-kUwqkM65vS11CNTRL
+      TS_AUDIENCE: api.tailscale.com/TJqYefgm8i11CNTRL-kUwqkM65vS11CNTRL
+      TS_TAILNET: tail4cf2f3.ts.net
+
   ansible-lint:
     runs-on: ubuntu-latest
     defaults:

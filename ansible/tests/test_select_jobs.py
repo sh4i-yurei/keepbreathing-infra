@@ -645,6 +645,7 @@ def test_workflow_jobs():
         "syntax-check",
         "python",
         "hub-rules",
+        "tailscale",
         "model-service-pester",
     }
     for job in JOBS:
@@ -654,9 +655,22 @@ def test_workflow_jobs():
             "needs.changes.outputs.full == 'true' || "
             "needs.changes.outputs." + job.replace("-", "_") + " == 'true') }}"
         )
-    for job in ("ansible-lint", "syntax-check", "python", "hub-rules"):
+    for job in ("ansible-lint", "syntax-check", "python", "hub-rules", "tailscale"):
         assert "needs" not in jobs[job]
         assert "if" not in jobs[job]
+    assert jobs["tailscale"] == {
+        "permissions": {"contents": "read", "id-token": "write"},
+        "uses": (
+            "sh4i-yurei/ci-workflows/.github/workflows/tailscale.yml"
+            "@abf03158b1efda671529abb6b5b5c6f430d18fc4"
+        ),
+        "with": {"policy_file": "tailscale/policy.hujson"},
+        "secrets": {
+            "TS_OAUTH_ID": "TJqYefgm8i11CNTRL-kUwqkM65vS11CNTRL",
+            "TS_AUDIENCE": "api.tailscale.com/TJqYefgm8i11CNTRL-kUwqkM65vS11CNTRL",
+            "TS_TAILNET": "tail4cf2f3.ts.net",
+        },
+    }
     assert (
         jobs["changes"]["outputs"]["model_service"]
         == "${{ steps.select.outputs.model_service }}"

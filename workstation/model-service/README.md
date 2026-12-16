@@ -16,7 +16,7 @@ The default program destination is `C:\ProgramData\keepbreathing\model-service`;
 
 ## Publishing on the tailnet
 
-`config.psd1` has `Publish = @{ Enabled = $false; HttpsPort = 443 }`. The installer keeps llama-swap bound to localhost and, when publishing is enabled, uses node-level Tailscale Serve to make it available at `https://wsopticon1.tail4cf2f3.ts.net`. This setting stays off until the grant in `tailscale/policy.hujson` that restricts port 443 on the workstation to the intended devices has been applied and confirmed live. Do not merge `Enabled = $true` before that.
+`config.psd1` has `Publish = @{ Enabled = $true; HttpsPort = 443 }`. The installer keeps llama-swap bound to localhost and uses node-level Tailscale Serve to make it available at `https://wsopticon1.tail4cf2f3.ts.net`. Publishing was switched on only after the grant in `tailscale/policy.hujson` that restricts port 443 on the workstation to the intended devices had been applied and confirmed live. If that grant is ever removed or widened, turn publishing off first.
 
 To stop publishing, set `Publish.Enabled = $false` and run `./install.ps1` again. The installer removes a port mapping only when the live Serve status shows exactly its own single proxy handler. If a status read fails after a change, the installer reports the unconfirmed result. Inspect `tailscale serve status --json`; if the installer refuses the port or cannot confirm removal, remove the mapping manually with `tailscale serve --yes --https=443 off` after checking what occupies that port. Never use `tailscale serve reset` on this machine: it removes every Serve mapping on the node.
 

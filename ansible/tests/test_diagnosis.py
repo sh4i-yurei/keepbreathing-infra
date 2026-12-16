@@ -493,6 +493,169 @@ def test_access_passes_the_allow_list_to_the_check(tmp_path):
     assert result.returncode == 0, result.stdout + result.stderr
 
 
+HUB_EXPORT_TASKS = ANSIBLE / "roles" / "hub_export" / "tasks" / "main.yml"
+HUB_EXPORT_SUDOERS = "/etc/sudoers.d/hub-export"
+HUB_EXPORT_LINE = 'hubexport ALL=(root) NOPASSWD: /usr/local/libexec/hub-export ""\n'
+
+
+def hub_export_sudoers_task():
+    """hub_export's task that writes the export account's sudoers file."""
+    tasks = yaml.safe_load(HUB_EXPORT_TASKS.read_text())
+    writing = [
+        task["ansible.builtin.copy"]
+        for task in tasks
+        if task.get("ansible.builtin.copy", {}).get("dest") == HUB_EXPORT_SUDOERS
+    ]
+    assert len(writing) == 1, writing
+    return writing[0]
+
+
+def render_hub_export_sudoers(directory, host, *extra):
+    """hub_export's sudoers file as the role writes it for the host, with the repository's variables."""
+    output = directory / f"hub-export-{host}"
+    result = play(
+        directory,
+        [
+            {
+                "ansible.builtin.copy": {
+                    "content": hub_export_sudoers_task()["content"],
+                    "dest": str(output),
+                    "mode": "0600",
+                }
+            }
+        ],
+        *extra,
+        hosts=host,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    return output.read_text()
+
+
+def parsed_policy(directory, *texts):
+    """The given sudoers texts read together, as one file, through cvtsudoers -f json."""
+    sudoers = directory / "sudoers-together"
+    sudoers.write_text("".join(texts))
+    syntax = subprocess.run(
+        [tool("visudo"), "-cf", str(sudoers)], capture_output=True, text=True
+    )
+    assert syntax.returncode == 0, syntax.stdout + syntax.stderr
+    return subprocess.run(
+        [tool("cvtsudoers"), "-f", "json", str(sudoers)],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+
+
+def access_check(directory, document_text, hosts, *extra):
+    """Run access's nopasswd tasks on the hosts against the document; each host's exit status and output."""
+    (directory / "document.json").write_text(document_text)
+    fake = directory / "bin"
+    fake.mkdir(exist_ok=True)
+    cvtsudoers = fake / "cvtsudoers"
+    cvtsudoers.write_text(f"#!/bin/sh\ncat {directory / 'document.json'}\n")
+    cvtsudoers.chmod(0o755)
+    output = directory / "checked"
+    output.mkdir(exist_ok=True)
+    result = play(
+        directory,
+        [
+            {
+                "block": [
+                    {
+                        "ansible.builtin.include_role": {
+                            "name": str(ANSIBLE / "roles" / "access"),
+                            "tasks_from": "nopasswd",
+                        }
+                    }
+                ],
+                "always": [
+                    {
+                        "ansible.builtin.copy": {
+                            "content": "{{ access_nopasswd_check | to_json }}",
+                            "dest": f"{output}/{{{{ inventory_hostname }}}}",
+                            "mode": "0600",
+                        }
+                    }
+                ],
+            }
+        ],
+        *extra,
+        hosts=hosts,
+        path=fake,
+    )
+    checked_hosts = {}
+    for path in output.iterdir():
+        registered = json.loads(path.read_text())
+        checked_hosts[path.name] = (registered["rc"], registered["stdout"])
+    assert set(checked_hosts) == set(hosts.split(":")), result.stdout + result.stderr
+    return checked_hosts
+
+
+# Case 19.
+def test_hubexport_passes_only_where_it_belongs(rendered, tmp_path):
+    document = parsed_policy(
+        tmp_path,
+        rendered_file(rendered, "web", "sudoers").read_text(),
+        render_hub_export_sudoers(tmp_path, "web"),
+    )
+    results = access_check(tmp_path, document, "web:mail:hub:control")
+    for host in ("web", "mail"):
+        assert results[host] == (0, ""), (host, results[host])
+    for host in ("hub", "control"):
+        status, output = results[host]
+        assert status == 1, (host, results[host])
+        assert '[{"username":"hubexport"}]' in output, (host, output)
+
+
+# Case 19, continued: hubexport's rule with an argument added, or without its "", is not the
+# allowed command.
+@pytest.mark.parametrize(
+    "command",
+    ["/usr/local/libexec/hub-export --all", "/usr/local/libexec/hub-export"],
+    ids=["argument-added", "bare-program"],
+)
+def test_hubexport_passes_only_with_its_one_command(rendered, tmp_path, command):
+    rule = render_hub_export_sudoers(tmp_path, "web")
+    changed = rule.replace('/usr/local/libexec/hub-export ""', command)
+    assert changed != rule
+    document = parsed_policy(
+        tmp_path, rendered_file(rendered, "web", "sudoers").read_text(), changed
+    )
+    status, output = access_check(tmp_path, document, "web")["web"]
+    assert status == 1, output
+    assert '[{"username":"hubexport"}]' in output, output
+
+
+# Case 20.
+@pytest.mark.parametrize("host", ["web", "mail"])
+def test_the_hub_export_sudoers_file_is_unchanged(tmp_path, host):
+    assert render_hub_export_sudoers(tmp_path, host) == HUB_EXPORT_LINE
+
+
+# Requirement 10a: hub_export's rule and its allowance come from the same variable, so changing
+# that variable changes both, and the check still passes. A rule written out by hand beside a
+# variable the allow-list reads would pass cases 19 and 20 and fail here.
+def test_the_hub_export_rule_and_its_allowance_follow_one_variable(rendered, tmp_path):
+    variables = yaml.safe_load((ANSIBLE / "group_vars" / "all.yml").read_text())
+    named = [
+        name
+        for name, value in variables.items()
+        if value == '/usr/local/libexec/hub-export ""'
+    ]
+    assert len(named) == 1, named
+    other = {named[0]: "/usr/local/libexec/hub-export --check"}
+    rule = render_hub_export_sudoers(tmp_path, "web", "-e", json.dumps(other))
+    assert (
+        rule == "hubexport ALL=(root) NOPASSWD: /usr/local/libexec/hub-export --check\n"
+    )
+    document = parsed_policy(
+        tmp_path, rendered_file(rendered, "web", "sudoers").read_text(), rule
+    )
+    results = access_check(tmp_path, document, "web", "-e", json.dumps(other))
+    assert results["web"] == (0, ""), results["web"]
+
+
 # Requirement 3: the role refuses to run on anything but one ssh-ed25519 line.
 @pytest.mark.parametrize(
     "content",

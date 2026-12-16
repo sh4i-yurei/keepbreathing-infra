@@ -44,7 +44,8 @@ port 22 by way of `control`.
    the port 2222 sshd reports its port, `AllowUsers`, `DisableForwarding` and `UsePAM`, and
    something listens on 2222. Last, it runs the `access` role's decision 38 check of passwordless
    sudo (`tasks_from: nopasswd`), which allows the account's rule only when it matches
-   `diagnosis_sudo_commands` exactly. That runs the check alone; it doesn't run `access`.
+   `diagnosis_sudo_commands` exactly. On `web` and `mail` it also allows `hub_export`'s rule for
+   the export account, and only there. That runs the check alone; it doesn't run `access`.
 
 ## Inputs
 
@@ -57,4 +58,5 @@ port 22 by way of `control`.
 | `diagnosis_sudo_commands` | set in `group_vars/all.yml` | The exact commands the account runs as root without a password |
 
 `diagnosis_sudo_commands` lives in `group_vars/all.yml`, not here, because the `access` role's
-decision 38 check reads the same list. The sudoers file and the check can't disagree.
+decision 38 check reads the same list, through `sudo_nopasswd_allow_list` beside it. The sudoers
+file and the check can't disagree.

@@ -115,7 +115,7 @@
 - name: Hub export | Allow the export account that script and nothing else
   ansible.builtin.copy:
     content: |
-      hubexport ALL=(root) NOPASSWD: /usr/local/libexec/hub-export ""
+      hubexport ALL=(root) NOPASSWD: {{ hub_export_sudo_command }}
     dest: /etc/sudoers.d/hub-export
     owner: root
     group: root

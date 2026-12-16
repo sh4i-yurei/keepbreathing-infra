@@ -46,3 +46,19 @@ diagnosis_sudo_commands:
   - /usr/bin/fail2ban-client status
   - /usr/bin/fail2ban-client status sshd
   - /usr/sbin/sshd -T
+
+# The export account's one passwordless command on the hub_exports droplets: the export script
+# with an explicitly empty argument list, so sudo refuses it any argument. The hub_export role
+# writes its sudoers line from this, and the allow-list below allows that rule from the same
+# value, so the rule and its allowance can't drift.
+hub_export_sudo_command: /usr/local/libexec/hub-export ""
+
+# Decision #38's allow-list for this host, as amended by decision #73: each user whose
+# passwordless rule the access role's check allows, mapped to that rule's exact commands. The
+# diagnosis account is on every host. The export account is only on the hosts hub_export
+# applies to, so the same rule anywhere else still fails the check. The access role's nopasswd
+# tasks read this, and the diagnosis role's verify runs those tasks.
+sudo_nopasswd_allow_list: >-
+  {{ {'diagnosis': diagnosis_sudo_commands}
+     | combine({'hubexport': [hub_export_sudo_command]}
+               if inventory_hostname in groups['hub_exports'] else {}) }}

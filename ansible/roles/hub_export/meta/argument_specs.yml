@@ -22,3 +22,9 @@ argument_specs:
       hub_export_hub_key:
         type: str
         required: true
+      hub_export_sudo_command:
+        type: str
+        required: true
+        description: >-
+          The export account's one passwordless command, set in group_vars/all.yml, where the
+          access role's decision 38 allow-list reads the same value.

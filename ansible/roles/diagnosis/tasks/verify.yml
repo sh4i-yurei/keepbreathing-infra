@@ -108,7 +108,7 @@
         quiet: true
 
 # Decision 38 as amended by decision 73: the parsed policy passes the same check access runs,
-# with the diagnosis allow-list. Including the task file runs the check without running access.
+# with the host's allow-list from group_vars/all.yml. Including the task file runs the check without running access.
 - name: verify | Run decision 38's check of passwordless sudo
   ansible.builtin.include_role:
     name: access

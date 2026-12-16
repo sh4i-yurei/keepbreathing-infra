@@ -186,7 +186,7 @@ def test_python_job_and_pull_request_trigger() -> None:
         "coverage_floor": "100",
         "caller_workflow": ".github/workflows/ci.yml",
         "caller_job": "python",
-        "system_packages": '["podman"]',
+        "system_packages": '["podman", "openssh-server", "sudo"]',
         "install_command": (
             "python -m pip install -r requirements.txt pytest==9.1.1 "
             "pytest-cov==7.1.0 && ansible-galaxy collection install "

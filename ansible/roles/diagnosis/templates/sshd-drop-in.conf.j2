@@ -1,0 +1,10 @@
+# Written by Ansible's diagnosis role. The diagnosis account's key file on port 22.
+{% if inventory_hostname in groups['droplets'] %}
+# The account reaches this server on port 22, through control.
+Match User diagnosis
+    AuthorizedKeysFile /etc/ssh/authorized_keys/%u
+{% else %}
+# The account comes in on port 2222 only, so port 22 refuses its key.
+Match User diagnosis
+    AuthorizedKeysFile none
+{% endif %}

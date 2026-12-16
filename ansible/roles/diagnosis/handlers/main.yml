@@ -1,0 +1,26 @@
+---
+# Handlers run in the order they are DEFINED here, not the order they are notified, and a
+# failing handler stops the ones after it for that host. So the merged configuration is
+# checked before the main sshd is told to reload, and systemd rereads the unit before the
+# diagnosis sshd restarts.
+
+- name: Check the merged sshd configuration
+  ansible.builtin.command:
+    cmd: sshd -t
+  changed_when: false
+
+- name: Reload sshd
+  ansible.builtin.systemd_service:
+    name: sshd
+    state: reloaded
+
+- name: Reload systemd
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+
+# A rehearsal on a server without the unit has nothing to restart.
+- name: Restart the diagnosis sshd
+  ansible.builtin.systemd_service:
+    name: sshd-diagnosis
+    state: restarted
+  when: not ansible_check_mode or diagnosis_unit.stat.exists

@@ -1,0 +1,17 @@
+---
+# Read before anything changes, so a missing or wrong key file stops the run on every host.
+# The file lookup reads the file on the controller and strips its trailing newline, so a
+# second line shows as an embedded newline, which `.` in the pattern does not match.
+
+- name: key | Read the diagnosis public key
+  ansible.builtin.set_fact:
+    diagnosis_public_key: "{{ lookup('ansible.builtin.file', diagnosis_public_key_file, errors='ignore') | default('', true) }}"
+
+- name: key | Refuse anything but one ssh-ed25519 line
+  ansible.builtin.assert:
+    that:
+      - diagnosis_public_key is match('ssh-ed25519 AAAA[0-9A-Za-z+/]+={0,2}( .*)?$')
+    fail_msg: >-
+      {{ diagnosis_public_key_file }} must be exactly one ssh-ed25519 line: the public half of
+      the Vaultwarden item "diagnosis ed25519", with no options in front of it.
+    quiet: true

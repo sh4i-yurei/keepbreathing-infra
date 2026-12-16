@@ -1,0 +1,8 @@
+{#- One line: the diagnosis key with this host's options. restrict turns off forwarding, the
+    agent, X11 and a terminal for the key. control, the jump server, also lets the key forward
+    to port 22 on web and mail and nowhere else, so the account reaches them through it. -#}
+{% if inventory_hostname in groups['controlplane'] %}
+restrict,port-forwarding{% for host in groups['droplets'] | reject('in', groups['controlplane']) %},permitopen="{{ hostvars[host].ansible_host }}:22"{% endfor %} {{ diagnosis_public_key }}
+{% else %}
+restrict {{ diagnosis_public_key }}
+{% endif %}

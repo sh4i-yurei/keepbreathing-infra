@@ -37,6 +37,7 @@
   vars_files:
     - "{{ hub_export_test_vars | default('redis-export.yml') }}"
   vars:
+    hub_export_sudo_command: "{{ (lookup('ansible.builtin.file', '../../group_vars/all.yml') | from_yaml).hub_export_sudo_command }}"
     hub_export_from: 127.0.0.1
     hub_export_hub_key: "{{ hub_pull_public_key | default('') }}"
   roles:

@@ -1,0 +1,30 @@
+# Written by Ansible's diagnosis role. The diagnosis account's own sshd, on port
+# {{ diagnosis_port }}, run by sshd-diagnosis.service. The main sshd never reads this file.
+
+# The system crypto policy, as the main sshd has it. sshd keeps the first value it reads for a
+# keyword, so this comes first.
+Include {{ diagnosis_crypto_policy }}
+
+Port {{ diagnosis_port }}
+
+# The main sshd's host keys, so one known_hosts entry covers both ports.
+{% for key in diagnosis_host_keys %}
+HostKey {{ key }}
+{% endfor %}
+
+# No PID file, so it never clashes with the main sshd's.
+PidFile none
+
+AllowUsers diagnosis
+PermitRootLogin no
+AuthorizedKeysFile /etc/ssh/authorized_keys/%u
+PubkeyAuthentication yes
+AuthenticationMethods publickey
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+
+# No forwarding of any kind on this port, control's included.
+DisableForwarding yes
+
+# sshd without PAM refuses an account whose password is locked, and this one's is.
+UsePAM yes

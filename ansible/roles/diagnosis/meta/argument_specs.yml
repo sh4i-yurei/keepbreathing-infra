@@ -1,0 +1,23 @@
+---
+argument_specs:
+  main:
+    short_description: Give a server the diagnosis account, which reads logs and runs a fixed list of read-only commands
+    options:
+      diagnosis_public_key_file:
+        type: str
+        description: The file holding the account's one ssh-ed25519 public key line.
+      diagnosis_port:
+        type: int
+        description: The port of the diagnosis sshd on the tailnet servers.
+      diagnosis_crypto_policy:
+        type: str
+        description: The crypto policy's sshd file, included by the port 2222 sshd.
+      diagnosis_client_address:
+        type: str
+        required: true
+        description: The one address firewalld lets reach the port 2222 sshd; set in group_vars/all.yml.
+      diagnosis_sudo_commands:
+        type: list
+        elements: str
+        required: true
+        description: The exact commands, with their arguments, the account runs as root without a password; set in group_vars/all.yml.

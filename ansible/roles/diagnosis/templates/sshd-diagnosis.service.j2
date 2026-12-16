@@ -1,0 +1,21 @@
+# Written by Ansible's diagnosis role. The diagnosis account's own sshd on port
+# {{ diagnosis_port }}, beside the main sshd.service, which it never touches. It starts the same
+# way the main unit does on this server (Type={{ diagnosis_main_sshd_type.stdout }}).
+[Unit]
+Description=OpenSSH server for the diagnosis account on port {{ diagnosis_port }}
+Documentation=man:sshd(8) man:sshd_config(5)
+After=network.target sshd-keygen.target
+Wants=sshd-keygen.target
+
+[Service]
+Type={{ diagnosis_main_sshd_type.stdout }}
+ExecStartPre=/usr/sbin/sshd -t -f /etc/ssh/sshd_config_diagnosis
+ExecStart=/usr/sbin/sshd -D -f /etc/ssh/sshd_config_diagnosis
+ExecReload=/usr/sbin/sshd -t -f /etc/ssh/sshd_config_diagnosis
+ExecReload=/bin/kill -HUP $MAINPID
+KillMode=process
+Restart=on-failure
+RestartSec=42s
+
+[Install]
+WantedBy=multi-user.target

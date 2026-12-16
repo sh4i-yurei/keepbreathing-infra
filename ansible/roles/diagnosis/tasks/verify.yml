@@ -1,0 +1,115 @@
+---
+# Checks that what the role wrote is what takes effect. Runs after the handlers, outside check
+# mode, where nothing was written.
+
+- name: verify | List what sudo allows the diagnosis account
+  ansible.builtin.command:
+    argv: [runuser, -u, diagnosis, --, sudo, -n, -l]
+  register: diagnosis_sudo_allowed
+  changed_when: false
+
+# sudo prints the rule after "may run the following commands on <host>:" and may wrap a long
+# line, so the text after that heading is compared with its whitespace collapsed.
+- name: verify | Sudo allows exactly the listed commands, as root, without a password
+  ansible.builtin.assert:
+    that:
+      - diagnosis_sudo_allowed.rc == 0
+      - diagnosis_sudo_allowed.stdout | regex_findall(_heading) | length == 1
+      - (diagnosis_sudo_allowed.stdout | regex_replace('(?s)^.*' ~ _heading, '') | regex_replace('\s+', ' ') | trim) == _expected
+    fail_msg: >-
+      sudo -l for diagnosis should be exactly "{{ _expected }}".
+      It printed: {{ diagnosis_sudo_allowed.stdout_lines }}
+    quiet: true
+  vars:
+    _heading: 'may run the following commands on [^:]*:'
+    _expected: "(root) NOPASSWD: {{ diagnosis_sudo_commands | join(', ') }}"
+
+- name: verify | Sudo refuses a command off the list
+  ansible.builtin.command:
+    argv: [runuser, -u, diagnosis, --, sudo, -n, /usr/bin/firewall-cmd, --list-all-zones]
+  register: diagnosis_sudo_refused
+  changed_when: false
+  failed_when: >-
+    diagnosis_sudo_refused.rc != 1
+    or 'sudo: a password is required' not in diagnosis_sudo_refused.stderr
+
+- name: verify | Read the account's groups
+  ansible.builtin.command:
+    argv: [id, -nG, diagnosis]
+  register: diagnosis_groups
+  changed_when: false
+
+- name: verify | Read the account's own group
+  ansible.builtin.command:
+    argv: [id, -ng, diagnosis]
+  register: diagnosis_primary_group
+  changed_when: false
+
+- name: verify | The account is in systemd-journal and adm and nothing else
+  ansible.builtin.assert:
+    that:
+      - (diagnosis_groups.stdout.split() | difference([diagnosis_primary_group.stdout]) | sort) == ['adm', 'systemd-journal']
+    fail_msg: "diagnosis is in {{ diagnosis_groups.stdout }}; it should be in systemd-journal and adm besides its own group."
+    quiet: true
+
+- name: verify | Ask the main sshd which key file the account gets on port 22
+  ansible.builtin.command:
+    argv: [sshd, -T, -C, "user=diagnosis,host=x,addr={{ diagnosis_client_address }},lport=22"]
+  register: diagnosis_port_22
+  changed_when: false
+
+- name: verify | Port 22 uses the key file only where web and mail are reached through control
+  ansible.builtin.assert:
+    that:
+      - _expected in diagnosis_port_22.stdout_lines
+    fail_msg: >-
+      sshd -T for diagnosis on port 22 should report "{{ _expected }}". Parsed:
+      {{ diagnosis_port_22.stdout_lines | select('match', '^authorizedkeysfile ') | list }}
+    quiet: true
+  vars:
+    _expected: "authorizedkeysfile {{ '/etc/ssh/authorized_keys/%u' if inventory_hostname in groups['droplets'] else 'none' }}"
+
+- name: verify | Check the port 2222 sshd
+  when: inventory_hostname in groups['tailnet']
+  block:
+    - name: verify | Ask the diagnosis sshd for its settings on port 2222
+      ansible.builtin.command:
+        argv:
+          - sshd
+          - -T
+          - -f
+          - /etc/ssh/sshd_config_diagnosis
+          - -C
+          - "user=diagnosis,host=x,addr={{ diagnosis_client_address }},lport={{ diagnosis_port }}"
+      register: diagnosis_port_2222
+      changed_when: false
+
+    - name: verify | The port 2222 sshd admits only the account, by key, with no forwarding
+      ansible.builtin.assert:
+        that:
+          - ('port ' ~ diagnosis_port) in diagnosis_port_2222.stdout_lines
+          - "'allowusers diagnosis' in diagnosis_port_2222.stdout_lines"
+          - "'disableforwarding yes' in diagnosis_port_2222.stdout_lines"
+          - "'usepam yes' in diagnosis_port_2222.stdout_lines"
+        fail_msg: "The diagnosis sshd's settings are not the role's. Parsed: {{ diagnosis_port_2222.stdout_lines }}"
+        quiet: true
+
+    - name: verify | Read the listening sockets on the port
+      ansible.builtin.command:
+        argv: [ss, -ltnH, "sport = :{{ diagnosis_port }}"]
+      register: diagnosis_listening
+      changed_when: false
+
+    - name: verify | Something listens on the port
+      ansible.builtin.assert:
+        that:
+          - diagnosis_listening.stdout | length > 0
+        fail_msg: "Nothing listens on port {{ diagnosis_port }}; read journalctl -u sshd-diagnosis."
+        quiet: true
+
+# Decision 38 as amended by decision 73: the parsed policy passes the same check access runs,
+# with the diagnosis allow-list. Including the task file runs the check without running access.
+- name: verify | Run decision 38's check of passwordless sudo
+  ansible.builtin.include_role:
+    name: access
+    tasks_from: nopasswd

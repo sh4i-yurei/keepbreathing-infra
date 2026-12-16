@@ -1,0 +1,11 @@
+---
+# The public half of the Vaultwarden SSH key item "diagnosis ed25519". The private half stays
+# in the vault item and never enters this repository.
+diagnosis_public_key_file: "{{ role_path }}/files/diagnosis.pub"
+
+# The diagnosis account's own sshd on the tailnet servers.
+diagnosis_port: 2222
+
+# The system crypto policy's sshd settings, which the port 2222 sshd includes so it offers the
+# same algorithms as the main sshd.
+diagnosis_crypto_policy: /etc/crypto-policies/back-ends/opensshserver.config

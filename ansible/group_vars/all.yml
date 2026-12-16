@@ -31,3 +31,18 @@ openbao_image: quay.io/openbao/openbao@sha256:5046911075e137e154ce49ab051502f4ec
 openbao_address: "https://openbao.{{ tailnet_domain }}"
 # The value openbao_config writes into restore-check's test secret and the restore proof reads back.
 openbao_restore_check_value: restore-check-test
+
+# The one tailnet address allowed to reach the diagnosis account's sshd on port 2222: the
+# laptop that runs the diagnosis agent. Read by the diagnosis role's firewall rule.
+diagnosis_client_address: 100.109.30.18
+
+# The diagnosis account's passwordless sudo commands, each exact with its arguments. None
+# opens a pager or a shell, and none changes anything. The diagnosis role writes its
+# sudoers file from this list, and the access role's decision #38 check allows that rule
+# only when it matches this list exactly, so the two can never disagree.
+diagnosis_sudo_commands:
+  - /usr/bin/firewall-cmd --list-all
+  - /usr/bin/firewall-cmd --get-active-zones
+  - /usr/bin/fail2ban-client status
+  - /usr/bin/fail2ban-client status sshd
+  - /usr/sbin/sshd -T

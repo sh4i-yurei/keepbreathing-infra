@@ -1,0 +1,103 @@
+---
+# A second sshd, its own service and configuration, so the main sshd on port 22 is never
+# touched: Port adds up across the main file and its drop-ins, and a fault here can't take the
+# admin login down.
+
+- name: port2222 | Read the main sshd's host keys
+  ansible.builtin.command:
+    cmd: sshd -T
+  register: diagnosis_main_sshd
+  changed_when: false
+  check_mode: false
+
+# The same host keys as the main sshd, so one known_hosts entry per server covers both ports.
+- name: port2222 | Keep the host keys
+  ansible.builtin.set_fact:
+    diagnosis_host_keys: >-
+      {{ diagnosis_main_sshd.stdout_lines | select('match', '^hostkey ')
+         | map('regex_replace', '^hostkey ', '') | list }}
+
+- name: port2222 | Require at least one host key
+  ansible.builtin.assert:
+    that:
+      - diagnosis_host_keys | length > 0
+    fail_msg: "sshd -T named no hostkey; the port 2222 sshd would have nothing to prove its identity with."
+    quiet: true
+
+# The unit runs the same /usr/sbin/sshd as the main service, so it tells systemd it has started
+# the same way the main unit expects.
+- name: port2222 | Read how the main sshd's unit starts
+  ansible.builtin.command:
+    argv: [systemctl, show, --property=Type, --value, sshd.service]
+  register: diagnosis_main_sshd_type
+  changed_when: false
+  check_mode: false
+
+- name: port2222 | Require a start type that suits sshd -D
+  ansible.builtin.assert:
+    that:
+      - diagnosis_main_sshd_type.stdout in ['notify', 'simple', 'exec']
+    fail_msg: "sshd.service is Type={{ diagnosis_main_sshd_type.stdout }}, which this role's unit can't copy with sshd -D."
+    quiet: true
+
+# seport needs this package's Python bindings (decision 39: converge an absence).
+- name: port2222 | Install the SELinux port tools
+  ansible.builtin.dnf:
+    name: policycoreutils-python-utils
+    state: present
+  register: diagnosis_selinux_tools
+
+# A rehearsal that would install the tools can't load them yet.
+- name: port2222 | Label the port for sshd in SELinux
+  community.general.seport:
+    ports: "{{ diagnosis_port }}"
+    proto: tcp
+    setype: ssh_port_t
+    state: present
+  when: not (ansible_check_mode and diagnosis_selinux_tools is changed)
+
+- name: port2222 | Check for the unit before a rehearsal
+  ansible.builtin.stat:
+    path: /etc/systemd/system/sshd-diagnosis.service
+  register: diagnosis_unit
+
+- name: port2222 | Write the diagnosis sshd's configuration
+  ansible.builtin.template:
+    src: sshd_config_diagnosis.j2
+    dest: /etc/ssh/sshd_config_diagnosis
+    owner: root
+    group: root
+    mode: "0600"
+    validate: sshd -t -f %s
+  notify: Restart the diagnosis sshd
+
+- name: port2222 | Install the diagnosis sshd's unit
+  ansible.builtin.template:
+    src: sshd-diagnosis.service.j2
+    dest: /etc/systemd/system/sshd-diagnosis.service
+    owner: root
+    group: root
+    mode: "0644"
+  notify:
+    - Reload systemd
+    - Restart the diagnosis sshd
+
+# tailscale0 has no zone and falls into public, the default. Only the laptop's tailnet address
+# is admitted (decision 19: no reload).
+- name: port2222 | Let only the laptop reach the port through firewalld
+  ansible.posix.firewalld:
+    rich_rule: 'rule family="ipv4" source address="{{ diagnosis_client_address }}" port port="{{ diagnosis_port }}" protocol="tcp" accept'
+    zone: public
+    permanent: true
+    immediate: true
+    state: enabled
+
+- name: port2222 | Run the handlers before starting it
+  ansible.builtin.meta: flush_handlers
+
+- name: port2222 | Start the diagnosis sshd and enable it at boot
+  ansible.builtin.systemd_service:
+    name: sshd-diagnosis
+    state: started
+    enabled: true
+  when: not ansible_check_mode or diagnosis_unit.stat.exists

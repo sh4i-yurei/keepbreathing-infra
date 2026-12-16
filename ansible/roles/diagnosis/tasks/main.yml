@@ -1,0 +1,71 @@
+---
+- name: Read and check the diagnosis key
+  ansible.builtin.include_tasks: key.yml
+
+# Supplementary groups exactly systemd-journal and adm: the journal and /var/log, nothing more.
+- name: Make the diagnosis account, with a locked password
+  ansible.builtin.user:
+    name: diagnosis
+    system: true
+    create_home: true
+    home: /home/diagnosis
+    shell: /bin/bash
+    password_lock: true
+    groups: [systemd-journal, adm]
+    append: false
+
+- name: Check the key directory for a fresh rehearsal
+  ansible.builtin.stat:
+    path: /etc/ssh/authorized_keys
+  register: diagnosis_key_directory
+
+- name: Create the root-owned key directory
+  ansible.builtin.file:
+    path: /etc/ssh/authorized_keys
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Install the diagnosis key, with this host's options
+  ansible.builtin.template:
+    src: authorized_keys.j2
+    dest: /etc/ssh/authorized_keys/diagnosis
+    owner: root
+    group: root
+    mode: "0644"
+  when: not ansible_check_mode or diagnosis_key_directory.stat.exists
+
+# Port 22 accepts the key only where web and mail are reached through control; on the VMs the
+# account comes in on port 2222 alone.
+- name: Install the main sshd's drop-in for the diagnosis account
+  ansible.builtin.template:
+    src: sshd-drop-in.conf.j2
+    dest: /etc/ssh/sshd_config.d/13-diagnosis.conf
+    owner: root
+    group: root
+    mode: "0600"
+    validate: sshd -t -f %s
+  notify:
+    - Check the merged sshd configuration
+    - Reload sshd
+
+- name: Allow the diagnosis account its read-only commands and nothing else
+  ansible.builtin.template:
+    src: sudoers.j2
+    dest: /etc/sudoers.d/diagnosis
+    owner: root
+    group: root
+    mode: "0440"
+    validate: visudo -cf %s
+
+- name: Give the tailnet servers the port 2222 sshd
+  ansible.builtin.include_tasks: port2222.yml
+  when: inventory_hostname in groups['tailnet']
+
+- name: Run the handlers before the checks
+  ansible.builtin.meta: flush_handlers
+
+- name: Check what the role left behind
+  ansible.builtin.include_tasks: verify.yml
+  when: not ansible_check_mode

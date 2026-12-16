@@ -1,0 +1,3 @@
+# Written by Ansible's diagnosis role from diagnosis_sudo_commands in group_vars/all.yml.
+# Each command is exact, with its arguments: sudo refuses the same program with any others.
+diagnosis ALL=(root) NOPASSWD: {{ diagnosis_sudo_commands | join(', ') }}

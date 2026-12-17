@@ -45,7 +45,7 @@ PROXY_CREDENTIAL = base64.b64encode(b"srt+user:tok=en").decode()
 FORBIDDEN = b"HTTP/1.1 403 Forbidden"
 
 
-# A stand-in TCP proxy and echo server, both on 127.0.0.1.
+# A stand-in TCP proxy on a chosen loopback address and echo server on 127.0.0.1.
 
 
 def close_listener(server):
@@ -88,8 +88,11 @@ class Proxy:
     send as the answer, and then the far end hangs up.
     """
 
-    def __init__(self, answer, echo=None, close_early=False, banner=b""):
-        self.server = socket.create_server(("127.0.0.1", 0))
+    def __init__(
+        self, answer, echo=None, close_early=False, banner=b"", address="127.0.0.1"
+    ):
+        family = socket.AF_INET6 if ":" in address else socket.AF_INET
+        self.server = socket.create_server((address, 0), family=family)
         self.port = self.server.getsockname()[1]
         self.answer = answer
         self.echo = echo
@@ -153,8 +156,8 @@ def echo():
     server.close()
 
 
-def proxy_url(port, user=ENCODED_PROXY_USER):
-    return f"http://{user}@localhost:{port}"
+def proxy_url(port, user=ENCODED_PROXY_USER, host="localhost"):
+    return f"http://{user}@{host}:{port}"
 
 
 # Cases 13 to 16: the helper, run in this process so mutation testing reaches it.
@@ -193,6 +196,32 @@ class TestProxyHelper:
     def test_sandbox_tunnel_sends_decoded_basic_credential_and_relays(self, echo):
         proxy = Proxy(b"HTTP/1.1 200 Connection established", echo)
         environ = {"SANDBOX_RUNTIME": "1", "ALL_PROXY": proxy_url(proxy.port)}
+        try:
+            code, out, err = self.run_main(
+                ["diagnosis-proxy", f"hub.{DOMAIN}", "2222"], environ
+            )
+        finally:
+            proxy.close()
+        assert (code, out, err) == (0, b"hello diagnosis\n", "")
+        assert proxy.heads == [
+            f"CONNECT hub.{DOMAIN}:2222 HTTP/1.1\r\n"
+            f"Host: hub.{DOMAIN}:2222\r\n"
+            f"Proxy-Authorization: Basic {PROXY_CREDENTIAL}\r\n"
+            "\r\n"
+        ]
+        assert echo.connections == 1
+
+    @pytest.mark.parametrize(
+        ("address", "url_host"),
+        [("127.0.0.1", "127.0.0.1"), ("127.0.0.2", "127.0.0.2"), ("::1", "[::1]")],
+        ids=["sandbox-address", "other-ipv4-loopback", "ipv6-loopback"],
+    )
+    def test_sandbox_uses_the_given_loopback_proxy(self, echo, address, url_host):
+        proxy = Proxy(b"HTTP/1.1 200 Connection established", echo, address=address)
+        environ = {
+            "SANDBOX_RUNTIME": "1",
+            "ALL_PROXY": proxy_url(proxy.port, host=url_host),
+        }
         try:
             code, out, err = self.run_main(
                 ["diagnosis-proxy", f"hub.{DOMAIN}", "2222"], environ
@@ -285,17 +314,22 @@ class TestProxyHelper:
                 "https://srt%2Buser:tok%3Den@localhost:{port}",
                 "ALL_PROXY is not an http:// proxy",
             ),
+            *[
+                (
+                    f"http://srt%2Buser:tok%3Den@{host}:{{port}}",
+                    "ALL_PROXY is not a loopback proxy with a port",
+                )
+                for host in (
+                    "proxy.example",
+                    "10.0.0.1",
+                    "0.0.0.0",
+                    "127.0.0.1.example",
+                    "localhost.example",
+                )
+            ],
             (
-                "http://srt%2Buser:tok%3Den@127.0.0.1:{port}",
-                "ALL_PROXY is not a proxy on localhost with a port",
-            ),
-            (
-                "http://srt%2Buser:tok%3Den@proxy.example:{port}",
-                "ALL_PROXY is not a proxy on localhost with a port",
-            ),
-            (
-                "http://srt%2Buser:tok%3Den@localhost",
-                "ALL_PROXY is not a proxy on localhost with a port",
+                "http://srt%2Buser:tok%3Den@127.0.0.1",
+                "ALL_PROXY is not a loopback proxy with a port",
             ),
             (
                 "http://srt%2Buser:tok%3Den@localhost:port",
@@ -312,8 +346,11 @@ class TestProxyHelper:
             "empty",
             "socks5h",
             "https",
-            "loopback-address",
-            "other-host",
+            "proxy-host",
+            "private-ipv4",
+            "unspecified-ipv4",
+            "ipv4-name",
+            "localhost-name",
             "no-port",
             "bad-port",
             "no-credential",
@@ -477,6 +514,7 @@ class Laptop:
             "FAKE_BW_LOG": str(self.log),
             "ANSIBLE_CONFIG": str(ANSIBLE / "ansible.cfg"),
             "ANSIBLE_NOCOLOR": "1",
+            "ANSIBLE_REMOTE_TMP": str(root / "ansible-tmp"),
         }
 
     def item(self, public):
@@ -655,7 +693,7 @@ def test_ssh_asks_the_sandbox_proxy_for_the_right_target(
         "PATH": os.environ["PATH"],
         "HOME": str(installed.home),
         "SANDBOX_RUNTIME": "1",
-        "ALL_PROXY": proxy_url(proxy.port),
+        "ALL_PROXY": proxy_url(proxy.port, host="127.0.0.1"),
     }
     try:
         result = subprocess.run(
@@ -770,7 +808,11 @@ def test_the_given_public_key_is_the_diagnosis_roles_by_default(tmp_path):
 
 def listed_plays(*flags):
     environment = {key: os.environ[key] for key in ("PATH", "HOME")}
-    environment.update(ANSIBLE_CONFIG=str(ANSIBLE / "ansible.cfg"), ANSIBLE_NOCOLOR="1")
+    environment.update(
+        ANSIBLE_CONFIG=str(ANSIBLE / "ansible.cfg"),
+        ANSIBLE_NOCOLOR="1",
+        ANSIBLE_LOCAL_TEMP="/tmp",
+    )
     result = subprocess.run(
         ["ansible-playbook", str(PLAYBOOK), "--list-hosts", *flags],
         cwd=ANSIBLE,

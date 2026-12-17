@@ -7,8 +7,8 @@ laptop reads a server's logs with `ssh -F ~/.local/share/diagnosis-ssh/ssh_confi
 It never uses my own key, my SSH agent or a Tailscale SSH approval, so the agent can log in while
 I'm away from the desk.
 
-The agent runs inside a sandbox whose only way out is an HTTP proxy on `localhost`, named by
-`ALL_PROXY`. ssh can't speak to such a proxy by itself, so the `ssh_config` runs the helper as
+The agent runs inside a sandbox whose only way out is an HTTP proxy on a loopback address,
+named by `ALL_PROXY`. The sandbox gives `127.0.0.1`. ssh can't speak to such a proxy by itself, so the `ssh_config` runs the helper as
 its `ProxyCommand`. Inside the sandbox (`SANDBOX_RUNTIME=1`) the helper opens a tunnel through
 that proxy with an HTTP `CONNECT`. If the sandbox names no usable proxy, it refuses rather than
 connecting directly. Outside the sandbox it connects directly.

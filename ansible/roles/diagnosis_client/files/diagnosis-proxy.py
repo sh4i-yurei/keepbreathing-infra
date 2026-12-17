@@ -11,6 +11,7 @@ ALL_PROXY is an error. The proxy's token never appears in an argument, an output
 """
 
 import base64
+import ipaddress
 import os
 import re
 import selectors
@@ -29,7 +30,7 @@ class Refused(Exception):
 
 
 def proxy_settings(value):
-    """The port, user and token of an http://user:token@localhost:port proxy address."""
+    """The host, port, user and token of an HTTP proxy on a loopback address."""
     if not value:
         raise Refused("SANDBOX_RUNTIME is 1 but ALL_PROXY is not set")
     parts = urlsplit(value)
@@ -39,11 +40,19 @@ def proxy_settings(value):
         raise Refused("ALL_PROXY's port is not a number") from None
     if parts.scheme != "http":
         raise Refused("ALL_PROXY is not an http:// proxy")
-    if parts.hostname != "localhost" or port is None:
-        raise Refused("ALL_PROXY is not a proxy on localhost with a port")
+    host = parts.hostname
+    if host == "localhost":
+        loopback = True
+    else:
+        try:
+            loopback = ipaddress.ip_address(host).is_loopback
+        except ValueError:
+            loopback = False
+    if not loopback or port is None:
+        raise Refused("ALL_PROXY is not a loopback proxy with a port")
     if parts.username is None or parts.password is None:
         raise Refused("ALL_PROXY carries no user and token")
-    return port, unquote(parts.username), unquote(parts.password)
+    return host, port, unquote(parts.username), unquote(parts.password)
 
 
 def read_head(connection):
@@ -59,8 +68,8 @@ def read_head(connection):
 
 def open_tunnel(host, port, settings):
     """A socket that the proxy has joined to host:port, or Refused with its status line."""
-    proxy_port, user, token = settings
-    connection = socket.create_connection(("localhost", proxy_port))
+    proxy_host, proxy_port, user, token = settings
+    connection = socket.create_connection((proxy_host, proxy_port))
     target = f"{host}:{port}"
     credential = base64.b64encode(f"{user}:{token}".encode()).decode()
     connection.sendall(

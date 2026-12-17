@@ -108,14 +108,14 @@
   reason: "subprocess text=False returns bytes; json.loads accepts UTF-8 bytes and produces the same item and public error for this JSON CLI output."
 - mutant: ansible.lookup_plugins.vault_secret.xǁLookupModuleǁrun__mutmut_118
   reason: "Both None and an empty string are rejected by the following list type check, producing the same public error."
-- mutant: ansible.roles.diagnosis_client.files.diagnosis-proxy.x_open_tunnel__mutmut_5
-  reason: "Host names are case insensitive, and the resolver maps LOCALHOST and localhost to the same loopback addresses, so the helper reaches the same proxy."
-- mutant: ansible.roles.diagnosis_client.files.diagnosis-proxy.x_open_tunnel__mutmut_16
+- mutant: ansible.roles.diagnosis_client.files.diagnosis-proxy.x_open_tunnel__mutmut_14
   reason: "Only the text before the first CRLF is kept; splitting the head at every CRLF instead of the first leaves that first element unchanged."
-- mutant: ansible.roles.diagnosis_client.files.diagnosis-proxy.x_open_tunnel__mutmut_20
+- mutant: ansible.roles.diagnosis_client.files.diagnosis-proxy.x_open_tunnel__mutmut_18
   reason: "Only the text before the first CRLF is kept; a split limit of two instead of one leaves that first element unchanged."
-- mutant: ansible.roles.diagnosis_client.files.diagnosis-proxy.x_open_tunnel__mutmut_23
+- mutant: ansible.roles.diagnosis_client.files.diagnosis-proxy.x_open_tunnel__mutmut_21
   reason: "Python codec names are case insensitive; latin-1 and LATIN-1 decode the status line to identical text."
+- mutant: ansible.roles.diagnosis_client.files.diagnosis-proxy.x_proxy_settings__mutmut_28
+  reason: "loopback is read only by the following not-loopback check; False and None are both false, so a host that is not an IP literal is refused with the same error."
 - mutant: ansible.roles.vaultwarden_backup.files.verify-restore.x_compare__mutmut_49
   reason: "filecmp.cmp with shallow=None performs the same byte comparison as shallow=False; both are false values."
 - mutant: ansible.roles.vaultwarden_backup.files.verify-restore.x_compare__mutmut_58

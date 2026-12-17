@@ -1,0 +1,39 @@
+---
+argument_specs:
+  main:
+    short_description: Put the diagnosis key, an ssh_config, known_hosts and the proxy helper on the laptop
+    options:
+      diagnosis_client_host_keys:
+        type: dict
+        required: true
+        description: Each server's ssh-ed25519 host key line, by inventory name, read by the playbook's second play.
+      diagnosis_client_directory:
+        type: str
+        description: The folder that holds the key, the ssh_config, known_hosts and the helper.
+      diagnosis_client_item:
+        type: str
+        description: The Vaultwarden SSH key item holding the diagnosis key pair.
+      diagnosis_client_public_key_file:
+        type: str
+        description: The public key the servers trust, which the vault item's public key must match.
+      diagnosis_client_jump_address:
+        type: str
+        description: The jump server's public address, which ssh reaches web and mail through.
+      diagnosis_client_jump_name:
+        type: str
+        description: The name of the jump server's entry in the ssh_config.
+      diagnosis_client_jump_host:
+        type: str
+        description: The inventory server behind the jump address.
+      diagnosis_client_servers:
+        type: list
+        elements: str
+        description: The servers the ssh_config and known_hosts cover.
+      diagnosis_port:
+        type: int
+        required: true
+        description: The port of the diagnosis sshd on the tailnet servers; set in group_vars/all.yml.
+      tailnet_domain:
+        type: str
+        required: true
+        description: The MagicDNS domain of the tailnet servers; set in group_vars/all.yml.

@@ -36,6 +36,11 @@ openbao_restore_check_value: restore-check-test
 # laptop that runs the diagnosis agent. Read by the diagnosis role's firewall rule.
 diagnosis_client_address: 100.109.30.18
 
+# The port of the diagnosis account's own sshd on the tailnet servers. The diagnosis role runs
+# that sshd and opens its firewall rule on this port, and the diagnosis_client role writes the
+# laptop's ssh_config and known_hosts for it, so the two can't disagree.
+diagnosis_port: 2222
+
 # The diagnosis account's passwordless sudo commands, each exact with its arguments. None
 # opens a pager or a shell, and none changes anything. The diagnosis role writes its
 # sudoers file from this list, and the access role's decision #38 check allows that rule

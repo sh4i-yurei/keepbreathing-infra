@@ -1,4 +1,10 @@
-"""Read one value from a vault item through the controller's Bitwarden CLI."""
+"""Read one value from a vault item through the controller's Bitwarden CLI.
+
+With no option it reads a login item's password. field= reads one custom field, login= picks
+the login's username or password, and ssh_key= reads an SSH key item (Bitwarden type 5):
+'private' returns its private key ending in one newline, ready to write to a key file, and
+'public' returns its public key line as stored.
+"""
 
 import json
 import os
@@ -7,6 +13,10 @@ import subprocess
 
 from ansible.errors import AnsibleLookupError
 from ansible.plugins.lookup import LookupBase
+
+# Bitwarden's item type for an SSH key, and the key text each ssh_key value reads.
+SSH_KEY_TYPE = 5
+SSH_KEY_PARTS = {"private": "privateKey", "public": "publicKey"}
 
 
 def _message(name, field, source):
@@ -22,8 +32,10 @@ class LookupModule(LookupBase):
     def run(self, terms, variables=None, **kwargs):
         field = kwargs.get("field")
         login = kwargs.get("login", "password")
+        ssh_key = kwargs.get("ssh_key")
         selected_field = "field" in kwargs
         selected_login = "login" in kwargs
+        selected_ssh_key = "ssh_key" in kwargs
         values = []
         for name in terms:
             source = None
@@ -48,6 +60,13 @@ class LookupModule(LookupBase):
             ):
                 raise AnsibleLookupError(message)
             if selected_field and (not isinstance(field, str) or not field):
+                raise AnsibleLookupError(message)
+            if selected_ssh_key and (
+                selected_field
+                or selected_login
+                or not isinstance(ssh_key, str)
+                or ssh_key not in SSH_KEY_PARTS
+            ):
                 raise AnsibleLookupError(message)
             if not session:
                 raise AnsibleLookupError(message)
@@ -86,7 +105,16 @@ class LookupModule(LookupBase):
                 raise AnsibleLookupError(message)
             item = matches[0]
 
-            if selected_field:
+            if selected_ssh_key:
+                key = item.get("sshKey") if item.get("type") == SSH_KEY_TYPE else None
+                value = (
+                    key.get(SSH_KEY_PARTS[ssh_key]) if isinstance(key, dict) else None
+                )
+                if not isinstance(value, str) or not value:
+                    raise AnsibleLookupError(message)
+                if ssh_key == "private" and not value.endswith("\n"):
+                    value += "\n"
+            elif selected_field:
                 fields = item.get("fields")
                 matches = (
                     [

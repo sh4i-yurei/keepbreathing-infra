@@ -1,0 +1,22 @@
+---
+# The folder on the laptop that holds the diagnosis key, its ssh_config, known_hosts and the
+# proxy helper. It belongs to the account that runs the play.
+diagnosis_client_directory: "{{ lookup('ansible.builtin.env', 'HOME') }}/.local/share/diagnosis-ssh"
+
+# The Vaultwarden SSH key item holding the diagnosis key pair.
+diagnosis_client_item: diagnosis ed25519
+
+# The public key the servers trust, which the vault item's public key must match before
+# anything is written. The diagnosis role installs the same file on the servers.
+diagnosis_client_public_key_file: "{{ role_path }}/../diagnosis/files/diagnosis.pub"
+
+# The jump server's public address, which ssh reaches web and mail through, and the name of
+# its entry in the ssh_config.
+diagnosis_client_jump_address: 129.212.184.103
+diagnosis_client_jump_name: diagnosis-jump
+
+# The inventory server behind the jump address, whose host key that address presents.
+diagnosis_client_jump_host: control
+
+# The servers the ssh_config and known_hosts cover.
+diagnosis_client_servers: "{{ groups['all'] | sort }}"

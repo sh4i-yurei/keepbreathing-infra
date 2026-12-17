@@ -1,0 +1,47 @@
+---
+# The diagnosis client on this laptop: the diagnosis key from the vault, an ssh_config and a
+# known_hosts for the six servers, and the proxy helper, in ~/.local/share/diagnosis-ssh.
+# The second play reads each server's host key over the usual admin path, so it needs the
+# desk: the jump hop to web and mail uses my own key. Every server and this laptop must be in
+# the run:
+#   ansible-playbook playbooks/diagnosis-client.yml --limit all:localhost
+
+# Nothing here uses sudo, so this play only keeps the refusal of an unbounded run; with
+# ansible_become false it fetches no password.
+- name: Fetch the become password
+  hosts: all:localhost
+  gather_facts: false
+  become: false
+  vars:
+    ansible_become: false
+  roles: [become_password]
+
+- name: Read each server's host key
+  hosts: all
+  gather_facts: false
+  become: false
+  vars:
+    ansible_become: false
+    diagnosis_client_host_key_path: /etc/ssh/ssh_host_ed25519_key.pub
+  tasks:
+    - name: Read the server's host key
+      ansible.builtin.slurp:
+        src: "{{ diagnosis_client_host_key_path }}"
+      register: diagnosis_client_host_key_file
+
+    - name: Keep the server's host key for the laptop's known_hosts
+      ansible.builtin.set_fact:
+        diagnosis_client_host_key: "{{ (diagnosis_client_host_key_file.content | b64decode).split()[:2] | join(' ') }}"
+
+- name: Install the diagnosis client
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  become: false
+  vars:
+    ansible_become: false
+    diagnosis_client_host_keys: >-
+      {{ groups['all'] | map('extract', hostvars) | selectattr('diagnosis_client_host_key', 'defined')
+         | items2dict(key_name='inventory_hostname', value_name='diagnosis_client_host_key') }}
+  roles:
+    - diagnosis_client

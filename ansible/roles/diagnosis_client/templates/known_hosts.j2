@@ -1,0 +1,9 @@
+{% macro key(host) %}{{ diagnosis_client_host_keys[host].split()[:2] | join(' ') }}{% endmacro %}
+{% for host in diagnosis_client_servers %}
+{% if host in groups['tailnet'] %}
+[{{ host }}.{{ tailnet_domain }}]:{{ diagnosis_port }} {{ key(host) }}
+{% else %}
+{{ hostvars[host]['ansible_host'] }} {{ key(host) }}
+{% endif %}
+{% endfor %}
+{{ diagnosis_client_jump_address }} {{ key(diagnosis_client_jump_host) }}

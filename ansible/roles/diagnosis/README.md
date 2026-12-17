@@ -52,11 +52,12 @@ port 22 by way of `control`.
 | Variable | Default | What it is |
 | --- | --- | --- |
 | `diagnosis_public_key_file` | `files/diagnosis.pub` | The account's one `ssh-ed25519` public key line |
-| `diagnosis_port` | `2222` | The port of the diagnosis sshd on the tailnet servers |
+| `diagnosis_port` | set in `group_vars/all.yml` | The port of the diagnosis sshd on the tailnet servers |
 | `diagnosis_crypto_policy` | `/etc/crypto-policies/back-ends/opensshserver.config` | The crypto policy's sshd file, included by the port 2222 sshd |
 | `diagnosis_client_address` | set in `group_vars/all.yml` | The one address firewalld lets reach port 2222: the laptop's tailnet address |
 | `diagnosis_sudo_commands` | set in `group_vars/all.yml` | The exact commands the account runs as root without a password |
 
 `diagnosis_sudo_commands` lives in `group_vars/all.yml`, not here, because the `access` role's
 decision 38 check reads the same list, through `sudo_nopasswd_allow_list` beside it. The sudoers
-file and the check can't disagree.
+file and the check can't disagree. `diagnosis_port` lives there too, because the
+`diagnosis_client` role writes the laptop's `ssh_config` and `known_hosts` for the same port.

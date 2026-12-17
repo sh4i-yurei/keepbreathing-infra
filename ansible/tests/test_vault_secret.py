@@ -505,6 +505,182 @@ def test_invalid_item_json_is_a_safe_lookup_error(vault, monkeypatch):
     assert len(calls(vault)) == 1
 
 
+SSH_ITEM = "diagnosis ed25519"
+SSH_PRIVATE = (
+    "-----BEGIN OPENSSH PRIVATE KEY-----\n"
+    "madeupprivatebodyline1\n"
+    "madeupprivatebodyline2\n"
+    "-----END OPENSSH PRIVATE KEY-----"
+)
+SSH_PUBLIC = "ssh-ed25519 AAAAmadeuppublicbody diagnosis"
+# A login on a malformed SSH key item: an ssh_key read must refuse rather than return it.
+SSH_LOGIN = {"username": "diagnosis", "password": "madeuploginpassword"}
+
+
+def ssh_item(**fields):
+    """An SSH key item as bw lists it: type 5, with the key in sshKey."""
+    key = {
+        "privateKey": SSH_PRIVATE,
+        "publicKey": SSH_PUBLIC,
+        "keyFingerprint": "SHA256:madeupfingerprint",
+    }
+    return {"object": "item", "type": 5, "name": SSH_ITEM, "sshKey": key | fields}
+
+
+def assert_no_key_text(error, capfd):
+    shown = str(error.value) + "".join(traceback.format_exception(error.value))
+    captured = capfd.readouterr()
+    shown += captured.out + captured.err
+    for secret in [
+        "madeupprivatebody",
+        "madeuppublicbody",
+        "madeupfingerprint",
+        "madeuploginpassword",
+    ]:
+        assert secret not in shown
+
+
+@pytest.mark.parametrize(
+    "stored", [SSH_PRIVATE, SSH_PRIVATE + "\n"], ids=["bare", "newline"]
+)
+def test_ssh_key_item_returns_its_private_key_ending_in_one_newline(
+    vault, monkeypatch, stored
+):
+    session_file(vault)
+    monkeypatch.setenv("FAKE_BW_ITEMS", json.dumps([ssh_item(privateKey=stored)]))
+    assert call(SSH_ITEM, ssh_key="private") == SSH_PRIVATE + "\n"
+    assert [entry["argv"] for entry in calls(vault)] == [
+        ["list", "items", "--search", SSH_ITEM]
+    ]
+
+
+def test_ssh_key_item_returns_its_public_key_as_stored(vault, monkeypatch):
+    session_file(vault)
+    monkeypatch.setenv("FAKE_BW_ITEMS", json.dumps([ssh_item()]))
+    assert call(SSH_ITEM, ssh_key="public") == SSH_PUBLIC
+
+
+@pytest.mark.parametrize("ssh_key", ["private", "public"])
+def test_ssh_key_refuses_a_login_item(vault, capfd, ssh_key):
+    session_file(vault)
+    with pytest.raises(AnsibleLookupError) as error:
+        call(ssh_key=ssh_key)
+    assert str(error.value) == (
+        f"Vault lookup failed for item {ITEM!r} using runtime session file; run vu."
+    )
+    shown = str(error.value) + "".join(traceback.format_exception(error.value))
+    captured = capfd.readouterr()
+    shown += captured.out + captured.err
+    assert all(
+        value not in shown for value in ["pw-hub-1", "prom-user-1", HASH, "token-1"]
+    )
+
+
+@pytest.mark.parametrize(
+    "item",
+    [
+        {"object": "item", "type": 5, "name": SSH_ITEM},
+        {"object": "item", "type": 5, "name": SSH_ITEM, "sshKey": None},
+        {"object": "item", "type": 5, "name": SSH_ITEM, "sshKey": SSH_PRIVATE},
+        ssh_item(privateKey=""),
+        ssh_item(privateKey=None),
+        ssh_item(privateKey=["madeupprivatebodyline1"]),
+        {
+            "object": "item",
+            "type": 5,
+            "name": SSH_ITEM,
+            "sshKey": {"publicKey": SSH_PUBLIC},
+        },
+        ssh_item() | {"type": 1},
+        {
+            "object": "item",
+            "name": SSH_ITEM,
+            "sshKey": ssh_item()["sshKey"],
+        },
+    ],
+    ids=[
+        "no-sshKey",
+        "null-sshKey",
+        "text-sshKey",
+        "empty-private",
+        "null-private",
+        "list-private",
+        "missing-private",
+        "login-type",
+        "no-type",
+    ],
+)
+def test_ssh_key_refuses_an_item_without_a_private_key(vault, monkeypatch, capfd, item):
+    session_file(vault)
+    monkeypatch.setenv("FAKE_BW_ITEMS", json.dumps([item | {"login": SSH_LOGIN}]))
+    with pytest.raises(AnsibleLookupError) as error:
+        call(SSH_ITEM, ssh_key="private")
+    assert str(error.value) == (
+        f"Vault lookup failed for item {SSH_ITEM!r} using runtime session file; run vu."
+    )
+    assert_no_key_text(error, capfd)
+    assert len(calls(vault)) == 1
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [{"publicKey": ""}, {"publicKey": None}, {"publicKey": 5}],
+    ids=["empty", "null", "number"],
+)
+def test_ssh_key_refuses_an_item_without_a_public_key(
+    vault, monkeypatch, capfd, fields
+):
+    session_file(vault)
+    item = ssh_item(**fields) | {"login": SSH_LOGIN}
+    monkeypatch.setenv("FAKE_BW_ITEMS", json.dumps([item]))
+    with pytest.raises(AnsibleLookupError) as error:
+        call(SSH_ITEM, ssh_key="public")
+    assert str(error.value) == (
+        f"Vault lookup failed for item {SSH_ITEM!r} using runtime session file; run vu."
+    )
+    assert_no_key_text(error, capfd)
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"ssh_key": True},
+        {"ssh_key": ["private"]},
+        {"ssh_key": ""},
+        {"ssh_key": "both"},
+        {"ssh_key": "Private"},
+        {"ssh_key": "private", "field": "hash"},
+        {"ssh_key": "private", "login": "username"},
+        {"ssh_key": "public", "login": "password"},
+    ],
+    ids=[
+        "true",
+        "list",
+        "empty",
+        "both",
+        "capital",
+        "with-field",
+        "with-login-username",
+        "with-login-password",
+    ],
+)
+def test_ssh_key_selector_is_checked_before_cli(vault, monkeypatch, options):
+    session_file(vault)
+    monkeypatch.setenv("FAKE_BW_ITEMS", json.dumps([ssh_item()]))
+    with pytest.raises(AnsibleLookupError) as error:
+        call(SSH_ITEM, **options)
+    assert SSH_ITEM in str(error.value) and "run vu" in str(error.value)
+    assert calls(vault) == []
+
+
+def test_login_lookup_of_an_ssh_key_item_still_fails(vault, monkeypatch, capfd):
+    session_file(vault)
+    monkeypatch.setenv("FAKE_BW_ITEMS", json.dumps([ssh_item()]))
+    with pytest.raises(AnsibleLookupError) as error:
+        call(SSH_ITEM)
+    assert_no_key_text(error, capfd)
+
+
 def run_become_play(vault, tmp_path, monkeypatch, *, verbose=False):
     inventory_dir = tmp_path / "inventory"
     inventory_dir.mkdir()

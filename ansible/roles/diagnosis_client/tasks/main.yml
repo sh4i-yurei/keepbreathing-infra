@@ -1,0 +1,52 @@
+---
+- name: Require a host key from every server
+  ansible.builtin.assert:
+    that: _missing | length == 0
+    fail_msg: >-
+      No host key came from {{ _missing | join(', ') }}. Run the playbook with
+      --limit all:localhost, so every server's host key is read. Nothing was written.
+    quiet: true
+  vars:
+    _missing: "{{ diagnosis_client_servers | reject('in', diagnosis_client_host_keys) | list }}"
+
+- name: Require the vault item's public key to be the one the servers trust
+  ansible.builtin.assert:
+    that: _stored == _given
+    fail_msg: >-
+      The vault item '{{ diagnosis_client_item }}' holds a public key other than
+      {{ diagnosis_client_public_key_file }}, which the servers trust. Nothing was written.
+    quiet: true
+  vars:
+    _stored: "{{ lookup('vault_secret', diagnosis_client_item, ssh_key='public').split()[:2] }}"
+    _given: "{{ lookup('ansible.builtin.file', diagnosis_client_public_key_file).split()[:2] }}"
+
+- name: Make the diagnosis client's folder
+  ansible.builtin.file:
+    path: "{{ diagnosis_client_directory }}"
+    state: directory
+    mode: "0700"
+
+- name: Write the diagnosis private key
+  ansible.builtin.copy:
+    content: "{{ lookup('vault_secret', diagnosis_client_item, ssh_key='private') }}"
+    dest: "{{ diagnosis_client_directory }}/diagnosis_ed25519"
+    mode: "0600"
+  no_log: true
+
+- name: Write the diagnosis ssh_config
+  ansible.builtin.template:
+    src: ssh_config.j2
+    dest: "{{ diagnosis_client_directory }}/ssh_config"
+    mode: "0644"
+
+- name: Write the diagnosis known_hosts
+  ansible.builtin.template:
+    src: known_hosts.j2
+    dest: "{{ diagnosis_client_directory }}/known_hosts"
+    mode: "0644"
+
+- name: Install the proxy helper
+  ansible.builtin.copy:
+    src: diagnosis-proxy.py
+    dest: "{{ diagnosis_client_directory }}/diagnosis-proxy"
+    mode: "0755"

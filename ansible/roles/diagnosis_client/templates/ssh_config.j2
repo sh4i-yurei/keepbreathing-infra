@@ -1,0 +1,37 @@
+{% set helper = (diagnosis_client_directory ~ '/diagnosis-proxy') | quote %}
+# Written by the diagnosis_client role. The diagnosis account's way to every server; use it
+# alone, as ssh -F {{ diagnosis_client_directory }}/ssh_config <server>.
+# The tailnet servers are reached on the diagnosis sshd's port, and web and mail through the
+# jump server, both by way of the proxy helper.
+{% for host in diagnosis_client_servers %}
+
+Host {{ host }}
+{% if host in groups['tailnet'] %}
+    HostName {{ host }}.{{ tailnet_domain }}
+    Port {{ diagnosis_port }}
+    ProxyCommand {{ helper }} %h %p
+{% else %}
+    HostName {{ hostvars[host]['ansible_host'] }}
+    Port 22
+    ProxyJump {{ diagnosis_client_jump_name }}
+{% endif %}
+{% endfor %}
+
+Host {{ diagnosis_client_jump_name }}
+    HostName {{ diagnosis_client_jump_address }}
+    Port 22
+    ProxyCommand {{ helper }} %h %p
+
+Host *
+    User diagnosis
+    IdentityFile "{{ diagnosis_client_directory }}/diagnosis_ed25519"
+    IdentitiesOnly yes
+    IdentityAgent none
+    UserKnownHostsFile "{{ diagnosis_client_directory }}/known_hosts"
+    GlobalKnownHostsFile /dev/null
+    StrictHostKeyChecking yes
+    UpdateHostKeys no
+    ControlMaster no
+    ControlPath none
+    BatchMode yes
+    PasswordAuthentication no

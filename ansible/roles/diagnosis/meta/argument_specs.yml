@@ -8,7 +8,8 @@ argument_specs:
         description: The file holding the account's one ssh-ed25519 public key line.
       diagnosis_port:
         type: int
-        description: The port of the diagnosis sshd on the tailnet servers.
+        required: true
+        description: The port of the diagnosis sshd on the tailnet servers; set in group_vars/all.yml.
       diagnosis_crypto_policy:
         type: str
         description: The crypto policy's sshd file, included by the port 2222 sshd.

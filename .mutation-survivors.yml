@@ -276,3 +276,23 @@
   reason: "For a main push or other full event, assigning None raises inside the fail-open try block. The exception branch then assigns full=true, model_service=true and every driver=true, exactly the same output and exit status as the original branch for a stable repository input. Distinguishing the extra driver_jobs call would pin internal call count."
 - mutant: ci.select_jobs.x_main__mutmut_25
   reason: "For a main push or other full event, set(None) raises inside the fail-open try block. The exception branch then assigns full=true, model_service=true and every driver=true, exactly the same output and exit status as the original branch for a stable repository input. Distinguishing the extra driver_jobs call would pin internal call count."
+- mutant: workstation.wms_services.cli.x__parse__mutmut_2
+  reason: "The custom parser error raises only the argument error message, while --help is disabled. The parser program name never reaches the CLI output."
+- mutant: workstation.wms_services.cli.x__parse__mutmut_3
+  reason: "argparse treats add_help=None and add_help=False identically; neither adds a help option."
+- mutant: workstation.wms_services.cli.x__parse__mutmut_4
+  reason: "Omitting prog changes the parser internal display name, but the custom error method never prints it and --help is disabled."
+- mutant: workstation.wms_services.cli.x__parse__mutmut_6
+  reason: "The parser program name is not exposed by the custom error method, and --help is disabled. Changing its spelling has no CLI effect."
+- mutant: workstation.wms_services.cli.x__parse__mutmut_7
+  reason: "The parser program name is not exposed by the custom error method, and --help is disabled. Changing its case has no CLI effect."
+- mutant: workstation.wms_services.server.xǁRequestErrorǁ__init____mutmut_1
+  reason: "The HTTP handler sends RequestError.body, status and headers. It never reads the base Exception message, so changing that private field cannot change an HTTP response."
+- mutant: workstation.wms_services.server.xǁ_Handlerǁ_dispatch__mutmut_5
+  reason: "The dispatcher takes only element zero of path.split('?'). Omitting maxsplit cannot change that element."
+- mutant: workstation.wms_services.server.xǁ_Handlerǁ_dispatch__mutmut_8
+  reason: "The dispatcher takes only element zero of path.split('?'). A maxsplit of 2 and a maxsplit of 1 produce the same first element."
+- mutant: workstation.wms_services.server.xǁ_Handlerǁ_read_json__mutmut_4
+  reason: "BaseHTTPRequestHandler.headers is an HTTPMessage whose header lookup is case insensitive. Content-Length and content-length return the same value."
+- mutant: workstation.wms_services.server.xǁ_Handlerǁ_read_json__mutmut_5
+  reason: "BaseHTTPRequestHandler.headers is an HTTPMessage whose header lookup is case insensitive. Content-Length and CONTENT-LENGTH return the same value."

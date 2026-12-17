@@ -1,0 +1,5 @@
+gliner==0.2.30
+transformers==5.22.2
+torch==2.11.0+cu128
+# transformers converts mdeberta-v3-base spm.model to a fast tokenizer, which needs protobuf
+protobuf==7.37.0

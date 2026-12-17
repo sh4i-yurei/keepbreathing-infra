@@ -12,6 +12,11 @@ param(
     [scriptblock] $EmbedCheckAction, [scriptblock] $PermissionsAction, [scriptblock] $RenameAction,
     [scriptblock] $SleepAction, [scriptblock] $CopyAction,
     [scriptblock] $ServeStatusAction, [scriptblock] $ServeSetAction, [scriptblock] $ServeOffAction,
+    [string] $PyRoot = 'D:\model-service\py',
+    [string] $HfRoot = 'D:\model-service\hf',
+    [string] $NltkRoot = 'D:\model-service\nltk',
+    [string] $ServicesSource = (Join-Path $PSScriptRoot '..\wms_services'),
+    [scriptblock] $PipAction, [scriptblock] $PythonCheckAction, [scriptblock] $ServiceCheckAction,
     [int] $ServeTimeoutSeconds = 90
 )
 
@@ -23,7 +28,7 @@ if (-not (& $AdministratorCheck)) { throw 'An elevated PowerShell 7 session is r
 if ($PSVersionTable.PSVersion.Major -lt 7) { throw 'PowerShell 7 is required.' }
 if (-not $DownloadAction) { $DownloadAction = { param($url, $path) Invoke-WebRequest -Uri $url -OutFile $path } }
 if (-not $HashAction) { $HashAction = { param($path) (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant() } }
-if (-not $ExtractAction) { $ExtractAction = { param($source, $target) Expand-Archive -LiteralPath $source -DestinationPath $target -Force } }
+if (-not $ExtractAction) { $ExtractAction = { param($source, $target) if ($source -like '*.tar.gz') { New-Item -ItemType Directory -Path $target -Force | Out-Null; & tar.exe -xzf $source -C $target; if ($LASTEXITCODE -ne 0) { throw "tar.exe could not extract $source (exit $LASTEXITCODE)" } } else { Expand-Archive -LiteralPath $source -DestinationPath $target -Force } } }
 if (-not $ValidateAction) { $ValidateAction = { param($binary, $path) $output = & $binary -validate -config $path 2>&1; if ($LASTEXITCODE -ne 0) { throw ($output | Out-String) }; $output } }
 if (-not $ServiceQueryAction) { $ServiceQueryAction = { param($name) $s = Get-Service -Name $name -ErrorAction SilentlyContinue; if ($s) { $s.Status.ToString() } else { 'Absent' } } }
 if (-not $RegisterAction) { $RegisterAction = { param($name, $path) & $path install; if ($LASTEXITCODE -ne 0) { throw "Could not register $name" } } }
@@ -37,6 +42,9 @@ if (-not $PermissionsAction) { $PermissionsAction = { param($path, $rules) $acl 
 if (-not $RenameAction) { $RenameAction = { param($from, $to) Move-Item -LiteralPath $from -Destination $to } }
 if (-not $SleepAction) { $SleepAction = { param($seconds) Start-Sleep -Seconds $seconds } }
 if (-not $CopyAction) { $CopyAction = { param($from, $to) Copy-Item -LiteralPath $from -Destination $to -Force } }
+if (-not $PipAction) { $PipAction = { param($python, $arguments) $output = & $python -I -m pip @arguments 2>&1; if ($LASTEXITCODE -ne 0) { throw "pip $($arguments[0]) failed with exit ${LASTEXITCODE}: $($output | Out-String)" } } }
+if (-not $PythonCheckAction) { $PythonCheckAction = { param($python, $arguments) $output = & $python @arguments 2>&1; @{ ExitCode = $LASTEXITCODE; Output = ($output | Out-String).Trim() } } }
+if (-not $ServiceCheckAction) { $ServiceCheckAction = { param($name, $baseUrl, $timeout, $once) Invoke-ServiceCheck -Name $name -BaseUrl $baseUrl -TimeoutSeconds $timeout -Wait $SleepAction -Once:([bool] $once) } }
 
 function Invoke-Tailscale([string[]] $words) {
     $command = Get-Command tailscale -ErrorAction SilentlyContinue
@@ -152,19 +160,73 @@ function Sync-Serve([switch] $ForUninstall) {
 }
 
 function Get-Hash([string] $path) { [string] (& $HashAction $path) }
+function Get-TextSha([string] $text) { [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($text))).ToLowerInvariant() }
 function Save-Manifest($value) { $value | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $manifestPath -Encoding utf8 }
+function Set-Field($object, [string] $name, $value) {
+    if ($object.PSObject.Properties[$name]) { $object.$name = $value } else { $object | Add-Member -NotePropertyName $name -NotePropertyValue $value }
+}
+function Get-BuildHash([string] $folder, [string[]] $binaries) {
+    # One binary is hashed alone, so a llama.cpp folder keeps the hash slice 1 recorded; several are hashed as their joined hashes.
+    foreach ($binary in $binaries) { if (-not (Test-Path -LiteralPath (Join-Path $folder $binary))) { return 'missing' } }
+    $hashes = @(foreach ($binary in $binaries) { Get-Hash (Join-Path $folder $binary) })
+    if ($hashes.Count -eq 1) { $hashes[0] } else { Get-TextSha ($hashes -join "`n") }
+}
 function Test-Version([string] $path, [string] $pin) {
     $result = & $VersionAction $path
     if ($result.ExitCode -ne 0 -or $result.StandardError -notmatch '\(build (\d+),') { throw "Version check failed for $path" }
     if ($Matches[1] -ne ($pin -replace '^b', '')) { throw "Version mismatch for $path; expected $pin" }
+}
+function Test-PythonVersion([string] $python, [string] $version) {
+    $result = & $PythonCheckAction $python @('-I', '-c', 'import sys; print(sys.version.split()[0])')
+    $actual = ([string] $result.Output).Trim()
+    if ($result.ExitCode -ne 0 -or $actual -ne $version) { throw "Python version check failed for ${python}: expected $version, got $actual" }
 }
 function Test-Embedding {
     $result = & $EmbedCheckAction 'http://127.0.0.1:8410/v1/embeddings' ([int] $config.HealthCheckTimeout + 30)
     if ($result.StatusCode -ne 200 -or @($result.Vector).Count -ne 1024) { throw 'The embeddings check failed.' }
     foreach ($n in $result.Vector) { if ($n -isnot [ValueType]) { throw 'The embeddings check returned a nonnumeric vector.' } }
 }
+function Invoke-ServiceCheck {
+    param([string] $Name, [string] $BaseUrl, [int] $TimeoutSeconds, [scriptblock] $Wait, [switch] $Once)
+    if ($Name -eq 'gliner') {
+        $path = '/upstream/gliner/predict'
+        $body = @{ text = 'Alice met Bob in Paris.'; labels = @('person', 'location') }
+    } elseif ($Name -eq 'minicheck') {
+        $path = '/upstream/minicheck/score'
+        $body = @{ docs = @('The nightly backup started at 02:00 and finished in 14 minutes.'); claims = @('The backup finished in 14 minutes.') }
+    } else { throw "There is no service check for $Name" }
+    $json = $body | ConvertTo-Json -Compress -Depth 5
+    $busyRetries = 0; $gatewayRetried = $false
+    while ($true) {
+        $response = Invoke-WebRequest -Uri ($BaseUrl.TrimEnd('/') + $path) -Method Post -ContentType 'application/json' -Body $json -TimeoutSec $TimeoutSeconds -SkipHttpErrorCheck
+        $status = [int] $response.StatusCode
+        $content = [string] $response.Content
+        if ($Once) { break }
+        if (($status -eq 429 -or $status -eq 503) -and $busyRetries -lt 3) {
+            # The card may be busy or a cold start slow: wait as the answer asks, 5 seconds when it does not say, never more than 30.
+            $busyRetries++
+            $seconds = 5
+            $header = $response.Headers['Retry-After']
+            $parsed = 0
+            if ($header -and [int]::TryParse([string] @($header)[0], [ref] $parsed)) { $seconds = [Math]::Max(0, $parsed) }
+            & $Wait ([Math]::Min($seconds, 30))
+            continue
+        }
+        if (($status -eq 502 -or $status -eq 504) -and -not $gatewayRetried) { $gatewayRetried = $true; continue }
+        break
+    }
+    if ($status -ne 200) { throw "Service check $Name failed with status ${status}: $content" }
+    try { $answer = $content | ConvertFrom-Json } catch { throw "Service check $Name returned a body that is not JSON: $content" }
+    if ($Name -eq 'gliner') {
+        if (@($answer.entities | Where-Object { $null -ne $_ }).Count -lt 1) { throw 'gliner service check found no entities' }
+    } else {
+        $labels = @(foreach ($result in $answer.results) { $result.label })
+        if ($labels.Count -lt 1 -or @($labels | Where-Object { $_ -ne 1 }).Count) { throw "minicheck service check returned label $($labels -join ', '), expected 1" }
+    }
+}
 function Stop-ManagedService([string] $processRoot) {
-    if ((& $ServiceQueryAction $service) -ne 'Absent') { & $StopAction $service }
+    # A service that is already stopped is not stopped again, so a repair's stop and the main run's stop count once.
+    if ((& $ServiceQueryAction $service) -notin @('Absent', 'Stopped')) { & $StopAction $service }
     if (@(& $ProcessQueryAction $processRoot).Count -gt 0) { throw "llama-server.exe is still running under $processRoot" }
 }
 function Move-Retry([string] $from, [string] $to) {
@@ -173,43 +235,41 @@ function Move-Retry([string] $from, [string] $to) {
         catch { if ($i -eq 5) { throw "Rename $from to $to failed after five attempts: $_" }; & $SleepAction 2 }
     }
 }
-function Restore-Build {
-    Stop-ManagedService $llamaRoot
-    $folders = @(Get-ChildItem -LiteralPath $llamaRoot -Directory -ErrorAction SilentlyContinue | Sort-Object @{ Expression = { if ($_.Name -eq 'current') { 0 } elseif ($_.Name -eq 'previous') { 1 } elseif ($_.Name -eq 'staging') { 2 } else { 3 } } }, Name)
+function Restore-Folder([string] $root, [string[]] $binaries, [string] $hash, [string] $label) {
+    # Puts the folder whose build hash matches the manifest at current and deletes the rest; starting and checking are the caller's.
+    $folders = @(Get-ChildItem -LiteralPath $root -Directory -ErrorAction SilentlyContinue | Sort-Object @{ Expression = { if ($_.Name -eq 'current') { 0 } elseif ($_.Name -eq 'previous') { 1 } elseif ($_.Name -eq 'staging') { 2 } else { 3 } } }, Name)
     $found = $null; $listed = @()
     foreach ($folder in $folders) {
-        $binary = Join-Path $folder.FullName 'llama-server.exe'
-        $hash = if (Test-Path -LiteralPath $binary) { Get-Hash $binary } else { 'missing' }
-        $listed += "$($folder.Name):$hash"
-        if (-not $found -and $hash -eq $manifest.LlamaServerHash) { $found = $folder }
+        $actual = Get-BuildHash $folder.FullName $binaries
+        $listed += "$($folder.Name):$actual"
+        if (-not $found -and $actual -eq $hash) { $found = $folder }
     }
-    if (-not $found) { throw "No folder matches manifest build $($manifest.LlamaBuild): $($listed -join ', ')" }
+    if (-not $found) { throw "No folder matches manifest ${label}: $($listed -join ', ')" }
+    $current = Join-Path $root 'current'
     if ($found.Name -ne 'current') {
-        $current = Join-Path $llamaRoot 'current'
-        if (Test-Path -LiteralPath $current) { Move-Retry $current (Join-Path $llamaRoot "failed-$([DateTime]::UtcNow.ToString('yyyyMMddHHmmssfff'))") }
+        if (Test-Path -LiteralPath $current) { Move-Retry $current (Join-Path $root "failed-$([DateTime]::UtcNow.ToString('yyyyMMddHHmmssfff'))") }
         Move-Retry $found.FullName $current
     }
-    try {
-        & $StartAction $service
-        Test-Version (Join-Path $llamaRoot 'current/llama-server.exe') $manifest.LlamaBuild
-        Test-Embedding
-    } catch { throw "The restored build did not serve: $_" }
-    foreach ($folder in @(Get-ChildItem -LiteralPath $llamaRoot -Directory)) { if ($folder.Name -ne 'current') { Remove-Item -LiteralPath $folder.FullName -Recurse -Force } }
-    $manifest.StagedServerHash = $null
-    Save-Manifest $manifest
+    foreach ($folder in @(Get-ChildItem -LiteralPath $root -Directory)) { if ($folder.Name -ne 'current') { Remove-Item -LiteralPath $folder.FullName -Recurse -Force } }
+}
+function Test-PinFile([hashtable] $pin, [string] $path) {
+    # The size is checked first, because it is free and a multi-gigabyte hash is not.
+    if ($null -ne $pin.Size) {
+        $length = (Get-Item -LiteralPath $path).Length
+        if ($length -ne [long] $pin.Size) { throw "Size mismatch for $($pin.Name): expected $($pin.Size), actual $length" }
+    }
+    $actual = Get-Hash $path
+    if ($actual -ne $pin.Hash) { throw "Checksum mismatch for $($pin.Name): expected $($pin.Hash), actual $actual" }
 }
 function Get-Pin([hashtable] $pin, [string] $root) {
-    New-Item -ItemType Directory -Path $root -Force | Out-Null
     $path = Join-Path $root $pin.Name; $part = "$path.part"
-    if (Test-Path -LiteralPath $path) {
-        $actual = Get-Hash $path
-        if ($actual -ne $pin.Hash) { throw "Checksum mismatch for $($pin.Name): expected $($pin.Hash), actual $actual" }
-    } else {
+    New-Item -ItemType Directory -Path (Split-Path -Parent $path) -Force | Out-Null
+    if (Test-Path -LiteralPath $path) { Test-PinFile $pin $path }
+    else {
         if (Test-Path -LiteralPath $part) { Remove-Item -LiteralPath $part -Force }
         try {
             & $DownloadAction $pin.Url $part
-            $actual = Get-Hash $part
-            if ($actual -ne $pin.Hash) { throw "Checksum mismatch for $($pin.Name): expected $($pin.Hash), actual $actual" }
+            Test-PinFile $pin $part
             Move-Item -LiteralPath $part -Destination $path
         } catch { if (Test-Path -LiteralPath $part) { Remove-Item -LiteralPath $part -Force }; throw }
     }
@@ -224,6 +284,14 @@ function Make-Yaml {
         $flags = if ($model.Flags) { " $($model.Flags)" } else { '' }
         $cmd = "$serverPath --host 127.0.0.1 --port `${PORT} --model $modelPath --ctx-size $($model.Context) -np 1 --fit on$flags"
         $lines += "  ${role}:"; $lines += "    cmd: '$cmd'"; $lines += "    ttl: $($model.Ttl)"; $lines += "    concurrencyLimit: $($model.ConcurrencyLimit)"
+    }
+    foreach ($name in @($config.Services.Keys | Sort-Object)) {
+        $definition = $config.Services[$name]
+        $python = (Join-Path $pythonRoot 'current/python.exe').Replace('\', '/')
+        $main = (Join-Path $servicesFolder 'workstation/wms_services/__main__.py').Replace('\', '/')
+        $packages = (Join-Path $PyRoot $envNames[$name]).Replace('\', '/')
+        $cmd = "$python -B -I $main --service $name --packages $packages --hf-home $($HfRoot.Replace('\', '/')) --nltk-data $($NltkRoot.Replace('\', '/')) --port `${PORT}"
+        $lines += "  ${name}:"; $lines += "    cmd: '$cmd'"; $lines += '    proxy: http://127.0.0.1:${PORT}'; $lines += "    ttl: $($definition.Ttl)"; $lines += "    concurrencyLimit: $($definition.ConcurrencyLimit)"
     }
     $lines += 'groups:'
     foreach ($name in @($config.Groups.Keys | Sort-Object)) {
@@ -256,16 +324,30 @@ function Make-Xml {
 "@
 }
 
-$DestinationRoot = [IO.Path]::GetFullPath($DestinationRoot).TrimEnd([IO.Path]::DirectorySeparatorChar)
-$ModelRoot = [IO.Path]::GetFullPath($ModelRoot).TrimEnd([IO.Path]::DirectorySeparatorChar)
-$CacheRoot = [IO.Path]::GetFullPath($CacheRoot).TrimEnd([IO.Path]::DirectorySeparatorChar)
+$separator = [IO.Path]::DirectorySeparatorChar
+$DestinationRoot = [IO.Path]::GetFullPath($DestinationRoot).TrimEnd($separator)
+$ModelRoot = [IO.Path]::GetFullPath($ModelRoot).TrimEnd($separator)
+$CacheRoot = [IO.Path]::GetFullPath($CacheRoot).TrimEnd($separator)
+$PyRoot = [IO.Path]::GetFullPath($PyRoot).TrimEnd($separator)
+$HfRoot = [IO.Path]::GetFullPath($HfRoot).TrimEnd($separator)
+$NltkRoot = [IO.Path]::GetFullPath($NltkRoot).TrimEnd($separator)
+$ServicesSource = [IO.Path]::GetFullPath($ServicesSource).TrimEnd($separator)
+# These roots go into the single-quoted cmd lines of config.yaml, which llama-swap splits on spaces, so a space or a quote would break a command.
+foreach ($name in @('DestinationRoot', 'PyRoot', 'HfRoot', 'NltkRoot')) {
+    $value = Get-Variable -Name $name -ValueOnly
+    if ($value -match '[\s''"]') { throw "$name must not contain a space or a quote: $value" }
+}
 $manifestPath = Join-Path $DestinationRoot 'install-manifest.json'
 $llamaRoot = Join-Path $DestinationRoot 'bin/llama.cpp'
+$pythonRoot = Join-Path $DestinationRoot 'bin/python'
+$servicesRoot = Join-Path $DestinationRoot 'services'
+$pythonBinaries = @('python.exe', 'python312.dll')
 $config = Import-PowerShellDataFile -LiteralPath $ConfigPath
+$serviceNames = @($config.Services.Keys | Sort-Object)
 if ($Uninstall) {
-    $dest = $DestinationRoot + [IO.Path]::DirectorySeparatorChar
-    foreach ($root in @($ModelRoot, $CacheRoot)) {
-        $protected = $root + [IO.Path]::DirectorySeparatorChar
+    $dest = $DestinationRoot + $separator
+    foreach ($root in @($ModelRoot, $CacheRoot, $PyRoot, $HfRoot, $NltkRoot)) {
+        $protected = $root + $separator
         if ($DestinationRoot -eq $root -or $dest.StartsWith($protected, [StringComparison]::OrdinalIgnoreCase) -or $protected.StartsWith($dest, [StringComparison]::OrdinalIgnoreCase)) { throw "Unsafe uninstall destination: $DestinationRoot" }
     }
     if ($DestinationRoot -eq [IO.Path]::GetPathRoot($DestinationRoot) -or -not (Test-Path -LiteralPath $manifestPath)) { throw "Unsafe uninstall destination: $DestinationRoot" }
@@ -275,8 +357,38 @@ if ($Uninstall) {
     return
 }
 
+# Every download is fetched and checked before anything is built, so a bad pin changes nothing on disk outside the cache and the data roots.
 $pinPaths = @{}
-foreach ($name in @('WinSW', 'Swap', 'Llama', 'Cudart')) { $pinPaths[$name] = Get-Pin $config.Downloads[$name] $CacheRoot }
+foreach ($name in @('WinSW', 'Swap', 'Llama', 'Cudart', 'Python')) { $pinPaths[$name] = Get-Pin $config.Downloads[$name] $CacheRoot }
+$dataHashes = @{}
+$sourcePaths = [ordered]@{}
+$nltkPaths = [ordered]@{}
+foreach ($name in $serviceNames) {
+    $definition = $config.Services[$name]
+    $hashes = @()
+    # foreach over a missing list runs no times, where @(...) of it would run once with nothing.
+    foreach ($file in $definition.HfFiles) {
+        $repo = Join-Path $HfRoot "hub/models--$($file.Repo.Replace('/', '--'))"
+        $snapshot = Join-Path $repo "snapshots/$($file.Commit)"
+        $null = Get-Pin @{ Name = $file.Path; Url = "https://huggingface.co/$($file.Repo)/resolve/$($file.Commit)/$($file.Path)"; Size = $file.Size; Hash = $file.Hash } $snapshot
+        # refs\main names the snapshot the libraries load when they run offline.
+        $ref = Join-Path $repo 'refs/main'
+        if (-not (Test-Path -LiteralPath $ref) -or [IO.File]::ReadAllText($ref) -ne $file.Commit) {
+            New-Item -ItemType Directory -Path (Split-Path -Parent $ref) -Force | Out-Null
+            [IO.File]::WriteAllText($ref, $file.Commit, [Text.UTF8Encoding]::new($false))
+        }
+        $hashes += $file.Hash
+    }
+    foreach ($source in $definition.Sources) {
+        $sourcePaths["$name/$($source.Name)"] = Get-Pin $source (Join-Path $CacheRoot $name)
+        $hashes += $source.Hash
+    }
+    if ($definition.Nltk) {
+        $nltkPaths[$name] = Get-Pin $definition.Nltk $CacheRoot
+        $hashes += $definition.Nltk.Hash
+    }
+    $dataHashes[$name] = Get-TextSha ($hashes -join "`n")
+}
 foreach ($role in @('embed', 'rerank', 'gen')) {
     $pin = $config.Models[$role]
     $modelPath = Join-Path $ModelRoot $pin.Name
@@ -289,33 +401,105 @@ foreach ($role in @('embed', 'rerank', 'gen')) {
         if ($actual -ne $pin.Hash) { Remove-Item -LiteralPath $modelPath -Force; throw "Checksum mismatch for $($pin.Name): expected $($pin.Hash), actual $actual" }
     }
 }
+
 $manifest = if (Test-Path -LiteralPath $manifestPath) { Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json } else { $null }
-if ($manifest -and (Test-Path -LiteralPath $llamaRoot)) {
-    $dirs = @(Get-ChildItem -LiteralPath $llamaRoot -Directory)
-    if (-not $manifest.LlamaServerHash) {
-        if ($dirs.Count) { Stop-ManagedService $llamaRoot }
-        foreach ($dir in $dirs) { Remove-Item -LiteralPath $dir.FullName -Recurse -Force }
-    } elseif (-not (Test-Path -LiteralPath (Join-Path $llamaRoot 'current')) -or @($dirs | Where-Object Name -ne 'current').Count) { Restore-Build }
+$liveYaml = Join-Path $DestinationRoot 'config.yaml'
+$liveXml = Join-Path $DestinationRoot "$service.xml"
+$previousYaml = "$liveYaml.previous"
+$previousXml = "$liveXml.previous"
+if ($manifest) {
+    # A run that stopped part way leaves folders and files the manifest does not describe; they are put back before anything new is built.
+    $llamaFolders = @(Get-ChildItem -LiteralPath $llamaRoot -Directory -ErrorAction SilentlyContinue)
+    $pythonFolders = @(Get-ChildItem -LiteralPath $pythonRoot -Directory -ErrorAction SilentlyContinue)
+    $wipeLlama = -not $manifest.LlamaServerHash -and $llamaFolders.Count -gt 0
+    $repairLlama = [bool] $manifest.LlamaServerHash -and $llamaFolders.Count -gt 0 -and (-not (Test-Path -LiteralPath (Join-Path $llamaRoot 'current')) -or @($llamaFolders | Where-Object Name -ne 'current').Count -gt 0)
+    $wipePython = -not $manifest.PythonHash -and $pythonFolders.Count -gt 0
+    $repairPython = [bool] $manifest.PythonHash -and $pythonFolders.Count -gt 0 -and (-not (Test-Path -LiteralPath (Join-Path $pythonRoot 'current')) -or @($pythonFolders | Where-Object Name -ne 'current').Count -gt 0)
+    $repairConfig = $manifest.State -ne 'complete' -and (Test-Path -LiteralPath $previousYaml)
+    if ($wipeLlama -or $repairLlama -or $wipePython -or $repairPython -or $repairConfig) {
+        Stop-ManagedService $llamaRoot
+        if ($wipeLlama) { foreach ($folder in $llamaFolders) { Remove-Item -LiteralPath $folder.FullName -Recurse -Force } }
+        if ($wipePython) { foreach ($folder in $pythonFolders) { Remove-Item -LiteralPath $folder.FullName -Recurse -Force } }
+        if ($repairLlama) { Restore-Folder $llamaRoot @('llama-server.exe') $manifest.LlamaServerHash "build $($manifest.LlamaBuild)" }
+        if ($repairPython) { Restore-Folder $pythonRoot $pythonBinaries $manifest.PythonHash "Python $($manifest.PythonVersion)" }
+        if ($repairConfig) {
+            Copy-Item -LiteralPath $previousYaml -Destination $liveYaml -Force
+            if (Test-Path -LiteralPath $previousXml) { Copy-Item -LiteralPath $previousXml -Destination $liveXml -Force }
+        }
+        if ($repairLlama -or $repairPython -or $repairConfig) {
+            & $StartAction $service
+            try {
+                if ($repairLlama) { Test-Version (Join-Path $llamaRoot 'current/llama-server.exe') $manifest.LlamaBuild }
+                if ($repairLlama -or $repairConfig) { Test-Embedding }
+                if ($repairPython) { Test-PythonVersion (Join-Path $pythonRoot 'current/python.exe') $manifest.PythonVersion }
+                if ($repairConfig -and $manifest.ServicesHash) {
+                    foreach ($name in $serviceNames) { & $ServiceCheckAction $name "http://127.0.0.1:$($config.ListenPort)" ([int] $config.HealthCheckTimeout + 30) $true }
+                }
+            } catch { throw "The restored build did not serve: $_" }
+        }
+    }
 }
+
+# The services folder is named by a hash of every file it holds, each with its path and length, so any change to the code or to MiniCheck's sources makes a new folder.
+$serviceFiles = [Collections.Generic.List[object]]::new()
+foreach ($file in @(Get-ChildItem -LiteralPath $ServicesSource -Recurse -File)) {
+    $relative = [IO.Path]::GetRelativePath($ServicesSource, $file.FullName).Replace('\', '/')
+    # Bytecode caches are not part of the code; they are neither hashed nor copied.
+    if (@($relative.Split('/')) -contains '__pycache__') { continue }
+    $serviceFiles.Add([pscustomobject]@{ Relative = "workstation/wms_services/$relative"; Path = $file.FullName })
+}
+foreach ($key in $sourcePaths.Keys) { $serviceFiles.Add([pscustomobject]@{ Relative = $key; Path = $sourcePaths[$key] }) }
+# Ordinal order is the same on every machine and in every culture, so the hash is too.
+$sortedFiles = $serviceFiles.ToArray()
+[Array]::Sort([string[]] @($sortedFiles | ForEach-Object Relative), $sortedFiles, [StringComparer]::Ordinal)
+$incremental = [Security.Cryptography.IncrementalHash]::CreateHash([Security.Cryptography.HashAlgorithmName]::SHA256)
+foreach ($entry in $sortedFiles) {
+    $bytes = [IO.File]::ReadAllBytes($entry.Path)
+    $incremental.AppendData([Text.Encoding]::UTF8.GetBytes("$($entry.Relative)`n$($bytes.Length)`n"))
+    $incremental.AppendData($bytes)
+}
+$servicesHash = [Convert]::ToHexString($incremental.GetHashAndReset()).ToLowerInvariant().Substring(0, 12)
+$incremental.Dispose()
+$servicesFolder = Join-Path $servicesRoot $servicesHash
+
+# Each environment is named by its lock file and the Python build, so either change builds a new one beside the old.
+$envNames = [ordered]@{}
+$locks = @{}
+foreach ($name in $serviceNames) {
+    $locks[$name] = Join-Path (Split-Path -Parent $ConfigPath) ($config.Services[$name].Lock -replace '[\\/]', $separator)
+    $lockText = [IO.File]::ReadAllText($locks[$name]).Replace("`r`n", "`n")
+    $envNames[$name] = "$name-$((Get-TextSha ($lockText + $config.Downloads.Python.Hash)).Substring(0, 12))"
+}
+
 $yaml = Make-Yaml; $xml = Make-Xml
-$yamlHash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($yaml))).ToLowerInvariant()
-$xmlHash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($xml))).ToLowerInvariant()
+$yamlHash = Get-TextSha $yaml
+$xmlHash = Get-TextSha $xml
 $pins = @{}
-foreach ($key in @('WinSW', 'Swap', 'Llama', 'Cudart')) { $pins[$key] = @{ Name = $config.Downloads[$key].Name; Hash = $config.Downloads[$key].Hash } }
+foreach ($key in @('WinSW', 'Swap', 'Llama', 'Cudart', 'Python')) { $pins[$key] = @{ Name = $config.Downloads[$key].Name; Hash = $config.Downloads[$key].Hash } }
 foreach ($key in @('embed', 'rerank', 'gen')) { $pins[$key] = @{ Name = $config.Models[$key].Name; Hash = $config.Models[$key].Hash } }
+foreach ($name in $serviceNames) { $pins["$name-data"] = @{ Name = "$name-data"; Hash = $dataHashes[$name] } }
 $currentPath = Join-Path $llamaRoot 'current'
+$pythonCurrent = Join-Path $pythonRoot 'current'
 $newLlama = -not $manifest -or -not $manifest.LlamaServerHash -or $manifest.Pins.Llama.Hash -ne $pins.Llama.Hash
+$newPython = -not $manifest -or -not $manifest.PythonHash -or $manifest.Pins.Python.Hash -ne $pins.Python.Hash -or -not (Test-Path -LiteralPath (Join-Path $pythonCurrent 'python.exe'))
 $newSwap = -not $manifest -or $manifest.Pins.Swap.Hash -ne $pins.Swap.Hash
 $newWinSW = -not $manifest -or $manifest.Pins.WinSW.Hash -ne $pins.WinSW.Hash
-$liveYaml = Join-Path $DestinationRoot 'config.yaml'
 $newConfig = -not $manifest -or $manifest.ConfigHash -ne $yamlHash -or -not (Test-Path -LiteralPath $liveYaml) -or (Get-Hash $liveYaml) -ne $yamlHash
-$liveXml = Join-Path $DestinationRoot "$service.xml"
 $newXml = -not $manifest -or $manifest.XmlHash -ne $xmlHash -or -not (Test-Path -LiteralPath $liveXml) -or (Get-Hash $liveXml) -ne $xmlHash
 $pinChange = -not $manifest -or @($pins.Keys | Where-Object { $manifest.Pins.$_.Hash -ne $pins[$_].Hash }).Count -gt 0
-if ($manifest -and $manifest.State -eq 'complete' -and -not ($pinChange -or $newConfig -or $newXml)) { Sync-Serve; 'No changes required.'; return }
+$envBuild = @($serviceNames | Where-Object { -not (Test-Path -LiteralPath (Join-Path (Join-Path $PyRoot $envNames[$_]) '.complete')) }).Count -gt 0
+$servicesBuild = -not (Test-Path -LiteralPath (Join-Path $servicesFolder '.complete'))
+$nltkMissing = @($nltkPaths.Keys | Where-Object { -not (Test-Path -LiteralPath (Join-Path $NltkRoot "tokenizers/$([IO.Path]::GetFileNameWithoutExtension($config.Services[$_].Nltk.Name))")) }).Count -gt 0
+$envChange = -not $manifest -or @($serviceNames | Where-Object { $manifest.Envs.$_ -ne $envNames[$_] }).Count -gt 0
+$dataChange = -not $manifest -or @($serviceNames | Where-Object { $manifest.Pins."$_-data".Hash -ne $pins["$_-data"].Hash }).Count -gt 0
+# The services are checked over HTTP whenever anything they load changed: Python, their code, an environment or a model file.
+$runServiceChecks = $newPython -or $manifest.ServicesHash -ne $servicesHash -or $envChange -or $dataChange -or $envBuild -or $servicesBuild
+if ($manifest -and $manifest.State -eq 'complete' -and -not ($pinChange -or $newConfig -or $newXml -or $newPython -or $runServiceChecks -or $nltkMissing)) { Sync-Serve; 'No changes required.'; return }
 
-if (-not (Test-Path -LiteralPath $DestinationRoot)) { New-Item -ItemType Directory -Path $DestinationRoot -Force | Out-Null }
-& $PermissionsAction $DestinationRoot @('SYSTEM:FullControl', 'Administrators:FullControl', 'Users:Read', 'Inheritance:Disabled')
+foreach ($root in @($DestinationRoot, $PyRoot, $HfRoot, $NltkRoot)) {
+    if (-not (Test-Path -LiteralPath $root)) { New-Item -ItemType Directory -Path $root -Force | Out-Null }
+    & $PermissionsAction $root @('SYSTEM:FullControl', 'Administrators:FullControl', 'Users:Read', 'Inheritance:Disabled')
+}
 New-Item -ItemType Directory -Path (Join-Path $DestinationRoot 'logs') -Force | Out-Null
 $stagedHash = $null
 if ($newLlama) {
@@ -325,6 +509,63 @@ if ($newLlama) {
     foreach ($name in @('llama-server.exe', 'cudart64_13.dll', 'cublas64_13.dll', 'cublasLt64_13.dll')) { if (-not (Test-Path -LiteralPath (Join-Path $staging $name))) { throw "Missing staged file $name" } }
     Test-Version (Join-Path $staging 'llama-server.exe') $config.Downloads.Llama.Version
     $stagedHash = Get-Hash (Join-Path $staging 'llama-server.exe')
+}
+$stagedPythonHash = $null
+$pythonStaging = Join-Path $pythonRoot 'staging'
+if ($newPython) {
+    # The install_only archive holds a top-level python folder, which becomes bin\python\staging.
+    $extractFolder = Join-Path $pythonRoot 'staging.extract'
+    foreach ($folder in @($pythonStaging, $extractFolder)) { if (Test-Path -LiteralPath $folder) { Remove-Item -LiteralPath $folder -Recurse -Force } }
+    & $ExtractAction $pinPaths.Python $extractFolder
+    if (-not (Test-Path -LiteralPath (Join-Path $extractFolder 'python/python.exe'))) { throw 'Missing staged file python.exe' }
+    Move-Item -LiteralPath (Join-Path $extractFolder 'python') -Destination $pythonStaging
+    Remove-Item -LiteralPath $extractFolder -Recurse -Force
+    Test-PythonVersion (Join-Path $pythonStaging 'python.exe') $config.Downloads.Python.Version
+    $stagedPythonHash = Get-BuildHash $pythonStaging $pythonBinaries
+}
+$pythonExe = if ($newPython) { Join-Path $pythonStaging 'python.exe' } else { Join-Path $pythonCurrent 'python.exe' }
+$wheels = Join-Path $CacheRoot 'wheels'
+foreach ($name in $serviceNames) {
+    $final = Join-Path $PyRoot $envNames[$name]
+    if (Test-Path -LiteralPath (Join-Path $final '.complete')) { continue }
+    $partial = "$final.partial"
+    foreach ($folder in @($final, $partial)) { if (Test-Path -LiteralPath $folder) { Remove-Item -LiteralPath $folder -Recurse -Force } }
+    & $PipAction $pythonExe @('download', '--only-binary', ':all:', '--require-hashes', '--no-deps', '-r', $locks[$name], '-d', $wheels, '--extra-index-url', 'https://download.pytorch.org/whl/cu128')
+    & $PipAction $pythonExe @('install', '--no-index', '--find-links', $wheels, '--require-hashes', '--no-deps', '--only-binary', ':all:', '--target', $partial, '-r', $locks[$name])
+    [IO.File]::WriteAllText((Join-Path $partial '.complete'), '')
+    Move-Retry $partial $final
+}
+if ($servicesBuild) {
+    $partial = "$servicesFolder.partial"
+    foreach ($folder in @($servicesFolder, $partial)) { if (Test-Path -LiteralPath $folder) { Remove-Item -LiteralPath $folder -Recurse -Force } }
+    foreach ($entry in $sortedFiles) {
+        $target = Join-Path $partial ($entry.Relative -replace '/', $separator)
+        New-Item -ItemType Directory -Path (Split-Path -Parent $target) -Force | Out-Null
+        Copy-Item -LiteralPath $entry.Path -Destination $target -Force
+    }
+    [IO.File]::WriteAllText((Join-Path $partial '.complete'), '')
+    Move-Retry $partial $servicesFolder
+}
+$tokenizers = Join-Path $NltkRoot 'tokenizers'
+foreach ($name in $nltkPaths.Keys) {
+    $package = [IO.Path]::GetFileNameWithoutExtension($config.Services[$name].Nltk.Name)
+    $packagePath = Join-Path $tokenizers $package
+    if (-not (Test-Path -LiteralPath $packagePath)) {
+        # The archive holds a top-level folder of the package's name, so it is unpacked beside its final place and moved in whole.
+        $extractFolder = Join-Path $tokenizers ".$package.partial"
+        if (Test-Path -LiteralPath $extractFolder) { Remove-Item -LiteralPath $extractFolder -Recurse -Force }
+        & $ExtractAction $nltkPaths[$name] $extractFolder
+        if (-not (Test-Path -LiteralPath (Join-Path $extractFolder $package))) { throw "Missing $package in $($config.Services[$name].Nltk.Name)" }
+        Move-Item -LiteralPath (Join-Path $extractFolder $package) -Destination $packagePath
+        Remove-Item -LiteralPath $extractFolder -Recurse -Force
+    }
+    # MiniCheck looks for tokenizers\punkt and downloads it when missing; an empty folder satisfies the lookup, and punkt_tab is what is read.
+    New-Item -ItemType Directory -Path (Join-Path $tokenizers 'punkt') -Force | Out-Null
+}
+foreach ($name in $serviceNames) {
+    $arguments = @('-B', '-I', (Join-Path $servicesFolder 'workstation/wms_services/__main__.py'), '--service', $name, '--packages', (Join-Path $PyRoot $envNames[$name]), '--hf-home', $HfRoot, '--nltk-data', $NltkRoot, '--check')
+    $result = & $PythonCheckAction $pythonExe $arguments
+    if ($result.ExitCode -ne 0) { throw "The --check of $name failed with exit $($result.ExitCode): $($result.Output)" }
 }
 $stagedConfig = Join-Path $DestinationRoot 'config.yaml.staging'
 [IO.File]::WriteAllText($stagedConfig, $yaml, [Text.UTF8Encoding]::new($false))
@@ -338,17 +579,31 @@ if ($newSwap) {
 try { $null = & $ValidateAction $validationBinary $stagedConfig }
 catch { Remove-Item -LiteralPath $stagedConfig -Force; throw }
 finally { if ($validationFolder -and (Test-Path -LiteralPath $validationFolder)) { Remove-Item -LiteralPath $validationFolder -Recurse -Force } }
+# The working configuration is kept only from a complete install, so a run that failed earlier never overwrites the last good copy.
+if ($manifest -and $manifest.State -eq 'complete' -and (Test-Path -LiteralPath $liveYaml) -and (Test-Path -LiteralPath $liveXml)) {
+    Copy-Item -LiteralPath $liveYaml -Destination $previousYaml -Force
+    Copy-Item -LiteralPath $liveXml -Destination $previousXml -Force
+}
 if (-not $manifest) { $manifest = [pscustomobject]@{ State = 'partial'; Pins = @{}; LlamaBuild = $null; LlamaServerHash = $null; StagedServerHash = $stagedHash; SwapFolder = $null; XmlHash = $null; ConfigHash = $null } }
-$manifest.State = 'partial'; $manifest.StagedServerHash = $stagedHash
+$manifest.State = 'partial'; Set-Field $manifest 'StagedServerHash' $stagedHash; Set-Field $manifest 'StagedPythonHash' $stagedPythonHash
 Save-Manifest $manifest
 $registered = (& $ServiceQueryAction $service) -ne 'Absent'
-$stopped = $false
+$stopped = $false; $llamaSwapped = $false; $pythonSwapped = $false
+$baseUrl = "http://127.0.0.1:$($config.ListenPort)"
+$checkTimeout = [int] $config.HealthCheckTimeout + 30
 try {
     if ($registered) { Stop-ManagedService $llamaRoot; $stopped = $true }
     if ($newLlama) {
+        $llamaSwapped = $true
         $previous = Join-Path $llamaRoot 'previous'
         if (Test-Path -LiteralPath $currentPath) { Move-Retry $currentPath $previous }
         Move-Retry (Join-Path $llamaRoot 'staging') $currentPath
+    }
+    if ($newPython) {
+        $pythonSwapped = $true
+        $previous = Join-Path $pythonRoot 'previous'
+        if (Test-Path -LiteralPath $pythonCurrent) { Move-Retry $pythonCurrent $previous }
+        Move-Retry $pythonStaging $pythonCurrent
     }
     if ($newSwap) {
         $swapFolder = Join-Path $DestinationRoot "bin/llama-swap/$($config.Downloads.Swap.Version)"
@@ -361,16 +616,38 @@ try {
     if (-not $registered) { & $RegisterAction $service (Join-Path $DestinationRoot "$service.exe") }
     & $StartAction $service
     if ($newLlama) { Test-Version (Join-Path $currentPath 'llama-server.exe') $config.Downloads.Llama.Version; Test-Embedding }
+    if ($runServiceChecks) { foreach ($name in $serviceNames) { & $ServiceCheckAction $name $baseUrl $checkTimeout $false } }
 } catch {
     $failure = $_
-    if ($newLlama -and $stopped -and $manifest.LlamaServerHash) { Restore-Build }
+    if ($stopped) {
+        # The service was running before this run, so the last good install is put back and must serve again.
+        try {
+            Stop-ManagedService $llamaRoot
+            if ($llamaSwapped -and $manifest.LlamaServerHash) { Restore-Folder $llamaRoot @('llama-server.exe') $manifest.LlamaServerHash "build $($manifest.LlamaBuild)" }
+            if ($pythonSwapped -and $manifest.PythonHash) { Restore-Folder $pythonRoot $pythonBinaries $manifest.PythonHash "Python $($manifest.PythonVersion)" }
+            if ((Test-Path -LiteralPath $previousYaml) -and (Test-Path -LiteralPath $previousXml)) {
+                Copy-Item -LiteralPath $previousYaml -Destination $liveYaml -Force
+                Copy-Item -LiteralPath $previousXml -Destination $liveXml -Force
+            }
+            & $StartAction $service
+            Test-Embedding
+            if ($manifest.ServicesHash) { foreach ($name in $serviceNames) { & $ServiceCheckAction $name $baseUrl $checkTimeout $true } }
+        } catch { throw "The restored install did not serve: $_" }
+    }
     throw $failure
 }
 $manifest.Pins = $pins
 if ($newLlama) { $manifest.LlamaBuild = $config.Downloads.Llama.Version; $manifest.LlamaServerHash = $stagedHash }
-$manifest.StagedServerHash = $null; $manifest.SwapFolder = "bin/llama-swap/$($config.Downloads.Swap.Version)"
+if ($newPython) { Set-Field $manifest 'PythonVersion' $config.Downloads.Python.Version; Set-Field $manifest 'PythonHash' $stagedPythonHash }
+$manifest.StagedServerHash = $null; $manifest.StagedPythonHash = $null; $manifest.SwapFolder = "bin/llama-swap/$($config.Downloads.Swap.Version)"
+Set-Field $manifest 'ServicesHash' $servicesHash; Set-Field $manifest 'Envs' $envNames
 $manifest.XmlHash = $xmlHash; $manifest.ConfigHash = $yamlHash; $manifest.State = 'complete'
 Save-Manifest $manifest
-if (Test-Path -LiteralPath (Join-Path $llamaRoot 'previous')) { Remove-Item -LiteralPath (Join-Path $llamaRoot 'previous') -Recurse -Force }
+foreach ($path in @((Join-Path $llamaRoot 'previous'), (Join-Path $pythonRoot 'previous'))) { if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Recurse -Force } }
+foreach ($path in @($previousYaml, $previousXml)) { if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Force } }
+# Only folders with the installer's own names are cleaned up, so anything else placed in these roots is left alone.
+$envPattern = '^(' + (@($serviceNames | ForEach-Object { [regex]::Escape($_) }) -join '|') + ')-[0-9a-f]{12}(\.partial)?$'
+foreach ($folder in @(Get-ChildItem -LiteralPath $PyRoot -Directory)) { if ($folder.Name -cmatch $envPattern -and $folder.Name -notin @($envNames.Values)) { Remove-Item -LiteralPath $folder.FullName -Recurse -Force } }
+foreach ($folder in @(Get-ChildItem -LiteralPath $servicesRoot -Directory)) { if ($folder.Name -cmatch '^[0-9a-f]{12}(\.partial)?$' -and $folder.Name -ne $servicesHash) { Remove-Item -LiteralPath $folder.FullName -Recurse -Force } }
 if ($newSwap) { foreach ($folder in @(Get-ChildItem -LiteralPath (Join-Path $DestinationRoot 'bin/llama-swap') -Directory)) { if ($folder.Name -ne $config.Downloads.Swap.Version) { Remove-Item -LiteralPath $folder.FullName -Recurse -Force } } }
 Sync-Serve

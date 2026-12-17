@@ -154,9 +154,16 @@ def select_jobs(changed_paths, root):
 
 
 def model_service_selected(paths):
-    """Return whether a changed path belongs to workstation/model-service."""
+    """Return whether a changed path belongs to the model service.
+
+    The installer in workstation/model-service copies the Python services in
+    workstation/wms_services, and its tests run them, so a change to either
+    folder selects the model-service job.
+    """
     return any(
-        Path(path).parts[:2] == ("workstation", "model-service") for path in paths
+        Path(path).parts[:2]
+        in {("workstation", "model-service"), ("workstation", "wms_services")}
+        for path in paths
     )
 
 

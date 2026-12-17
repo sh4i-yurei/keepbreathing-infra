@@ -450,7 +450,13 @@ def test_main_selects_only_changed_driver_dependencies(
 
 
 @pytest.mark.parametrize(
-    "path", ["workstation/model-service", "workstation/model-service/install.ps1"]
+    "path",
+    [
+        "workstation/model-service",
+        "workstation/model-service/install.ps1",
+        "workstation/wms_services",
+        "workstation/wms_services/server.py",
+    ],
 )
 def test_model_service_selected_accepts_folder_and_contents(path):
     assert selector.model_service_selected([path]) is True
@@ -463,6 +469,9 @@ def test_model_service_selected_accepts_folder_and_contents(path):
         ["workstation/model-service-old/install.ps1"],
         ["workstation/vm-autostart/install.ps1"],
         ["model-service/install.ps1"],
+        ["workstation/other/x"],
+        ["workstation/wms_services_old/server.py"],
+        ["wms_services/server.py"],
     ],
 )
 def test_model_service_selected_rejects_other_paths(paths):
@@ -474,6 +483,8 @@ def test_model_service_selected_rejects_other_paths(paths):
     [
         ("workstation/model-service/install.ps1", "true"),
         ("workstation/vm-autostart/install.ps1", "false"),
+        ("workstation/wms_services/server.py", "true"),
+        ("workstation/other/x", "false"),
     ],
 )
 def test_main_selects_model_service_from_git_diff(

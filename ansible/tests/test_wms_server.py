@@ -436,7 +436,7 @@ def test_service_process_exits_0_on_signal(tmp_path, signum):
         "--packages", str(packages), "--hf-home", str(tmp_path),
         "--nltk-data", str(tmp_path), "--port", str(port),
     ]
-    process = subprocess.Popen(command, cwd=tmp_path, stderr=subprocess.PIPE)
+    process = subprocess.Popen(command, cwd=ROOT, stderr=subprocess.PIPE)
     try:
         deadline = time.monotonic() + 20
         while True:

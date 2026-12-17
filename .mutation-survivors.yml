@@ -114,6 +114,8 @@
   reason: "Only the text before the first CRLF is kept; a split limit of two instead of one leaves that first element unchanged."
 - mutant: ansible.roles.diagnosis_client.files.diagnosis-proxy.x_open_tunnel__mutmut_21
   reason: "Python codec names are case insensitive; latin-1 and LATIN-1 decode the status line to identical text."
+- mutant: ansible.roles.diagnosis_client.files.diagnosis-proxy.x_proxy_settings__mutmut_28
+  reason: "loopback is read only by the following not-loopback check; False and None are both false, so a host that is not an IP literal is refused with the same error."
 - mutant: ansible.roles.vaultwarden_backup.files.verify-restore.x_compare__mutmut_49
   reason: "filecmp.cmp with shallow=None performs the same byte comparison as shallow=False; both are false values."
 - mutant: ansible.roles.vaultwarden_backup.files.verify-restore.x_compare__mutmut_58

@@ -203,8 +203,9 @@ def test_health_answers_ok(running, route):
     assert route.prepared == []
 
 
-def test_health_ignores_a_query_string(running):
-    status, _, raw = request(running.port, "GET", "/health?probe=1")
+@pytest.mark.parametrize("path", ["/health?probe=1", "/health?first=1?second=2"])
+def test_health_ignores_a_query_string(running, path):
+    status, _, raw = request(running.port, "GET", path)
     assert status == 200
     assert json.loads(raw) == {"status": "ok"}
 
@@ -227,7 +228,8 @@ def test_wrong_method_is_405(running, route, method, path):
 
 
 def test_missing_content_length_is_411(running, route):
-    assert_error(*send_headers(running.port, "POST", "/predict", {}), 411)
+    body = assert_error(*send_headers(running.port, "POST", "/predict", {}), 411)
+    assert body == {"error": "a Content-Length header is required"}
     assert route.prepared == []
 
 
@@ -247,7 +249,8 @@ def test_body_over_1_mib_is_413_without_reading_it(running, route):
     status, headers, raw = send_headers(
         running.port, "POST", "/predict", {"Content-Length": str(1024 * 1024 + 1)}
     )
-    assert_error(status, headers, raw, 413)
+    body = assert_error(status, headers, raw, 413)
+    assert body == {"error": "the body is over 1048576 bytes"}
     assert route.prepared == []
 
 
@@ -263,7 +266,7 @@ def test_body_of_exactly_1_mib_is_read(running, route):
 @pytest.mark.parametrize("body", ["[]", "{not json", '"text"', "3", "null", ""])
 def test_body_that_is_not_a_json_object_is_400(running, route, body):
     error = assert_error(*request(running.port, "POST", "/predict", body), 400)
-    assert "JSON object" in error["error"]
+    assert error == {"error": "the body must be a JSON object"}
     assert route.prepared == []
     assert route.calls == []
 
@@ -276,6 +279,11 @@ def test_body_that_is_not_utf8_is_400(running, route):
 def test_unsupported_method_answers_json(running):
     body = assert_error(*request(running.port, "BREW", "/predict"), 501)
     assert "BREW" in body["error"]
+
+
+def test_oversized_request_target_answers_json(running):
+    body = assert_error(*request(running.port, "GET", "/" + "x" * 65536), 414)
+    assert body == {"error": "Request-URI Too Long"}
 
 
 def test_request_error_from_prepare_carries_its_fields(running, route):
@@ -339,7 +347,7 @@ def test_out_of_memory_is_503_with_retry_after_and_the_service_recovers(
     status, headers, raw = request(running.port, "POST", "/predict", {"n": 1})
     body = assert_error(status, headers, raw, 503)
     assert headers["Retry-After"] == "5"
-    assert "memory" in body["error"]
+    assert body == {"error": "the card is out of memory; retry later"}
     assert torch.cleared == 1
     assert request(running.port, "POST", "/predict", {"n": 2})[0] == 200
     assert torch.cleared == 1

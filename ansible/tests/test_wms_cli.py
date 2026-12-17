@@ -233,7 +233,7 @@ def test_usage_error_names_the_cause(folders, modules, capsys):
     cli.main(arguments(folders, port="65536"), import_module=modules.import_module, start=Starts())
     assert "65536" in one_line(capsys).err
     cli.main(arguments(folders, port=None), import_module=modules.import_module, start=Starts())
-    assert "--port" in one_line(capsys).err
+    assert one_line(capsys).err == "wms_services: the following argument is required: --port\n"
     missing = folders["hf"] / "missing"
     argv = arguments(folders)
     argv[5] = str(missing)
@@ -280,7 +280,7 @@ def test_check_returns_3_when_an_import_fails(folders, modules, capsys, service,
     result = cli.main(arguments(folders, service, port=None, extra=["--check"]), import_module=modules.import_module, start=Starts())
     assert result == 3
     captured = one_line(capsys)
-    assert library in captured.err
+    assert captured.err == f"wms_services: {service} check failed: ImportError: No module named {library!r}\n"
     assert captured.out == ""
 
 
@@ -292,7 +292,7 @@ def test_load_failure_returns_3_and_opens_no_port(folders, modules, capsys, serv
     modules.fail_load = RuntimeError("CUDA error: no kernel image\nis available")
     starts = Starts()
     assert cli.main(arguments(folders, service), import_module=modules.import_module, start=starts) == 3
-    assert "no kernel image is available" in one_line(capsys).err
+    assert one_line(capsys).err == f"wms_services: {service} failed to load: RuntimeError: CUDA error: no kernel image is available\n"
     assert starts.calls == []
 
 

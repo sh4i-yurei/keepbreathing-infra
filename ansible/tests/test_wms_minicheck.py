@@ -49,6 +49,7 @@ class Library:
         self.inner_cache_dir = "/hf/hub"
         self.inner_args = ()
         self.inner_kwargs = {}
+        self.include_device_map = True
         self.raise_on_build = None
         self.devices = ["cuda", "cuda"]
         self.score_result = ([], [], [], [])
@@ -70,12 +71,11 @@ class Library:
                 # MiniCheck's Inferencer reads the module attribute when it runs, as line 40 does.
                 auto = library.inference.AutoModelForSeq2SeqLM
                 library.during.append(auto)
+                loader_kwargs = {"cache_dir": library.inner_cache_dir, **library.inner_kwargs}
+                if library.include_device_map:
+                    loader_kwargs["device_map"] = "auto"
                 hf_model = auto.from_pretrained(
-                    "lytang/MiniCheck-Flan-T5-Large",
-                    *library.inner_args,
-                    cache_dir=library.inner_cache_dir,
-                    device_map="auto",
-                    **library.inner_kwargs,
+                    "lytang/MiniCheck-Flan-T5-Large", *library.inner_args, **loader_kwargs
                 )
                 if library.raise_on_build:
                     raise library.raise_on_build
@@ -135,6 +135,14 @@ def test_the_loader_is_replaced_while_building_and_sends_everything_to_the_card(
     assert library.inference.AutoModelForSeq2SeqLM is library.RealAuto
     assert service.torch is library.torch
     assert set(service.routes) == {"/score"}
+
+
+def test_loader_uses_cuda_when_library_omits_device_map(library):
+    library.include_device_map = False
+    minicheck_service.load(library.import_module)
+    assert library.real_calls == [
+        (("lytang/MiniCheck-Flan-T5-Large",), {"cache_dir": "/hf/hub", "device_map": {"": "cuda:0"}})
+    ]
 
 
 def test_the_stand_in_passes_every_other_argument_unchanged(library):

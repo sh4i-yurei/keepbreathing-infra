@@ -14,6 +14,7 @@ function New-ModelFixture {
         Swap = @{ Name = 'llama-swap_276_windows_amd64.zip'; Url = 'https://example.invalid/swap'; Version = 'v276'; Content = 'swap-v276' }
         Llama = @{ Name = 'llama-b12451-bin-win-cuda-13.5-x64.zip'; Url = 'https://example.invalid/llama'; Version = 'b12451'; Content = 'llama-b12451' }
         Cudart = @{ Name = 'cudart-llama-bin-win-cuda-13.5-x64.zip'; Url = 'https://example.invalid/cudart'; Version = 'b12451'; Content = 'cudart-b12451' }
+        Python = @{ Name = 'cpython-3.12.16+20261215-x86_64-pc-windows-msvc-install_only.tar.gz'; Url = 'https://example.invalid/python'; Version = '3.12.16'; Content = 'python-3.12.16' }
     }
     $modelData = @{
         embed = @{ Name = 'Qwen3-Embedding-0.6B-Q8_0.gguf'; Url = 'https://example.invalid/embed'; Context = 2048; Flags = '--embedding --pooling last'; Content = 'embed-model' }
@@ -35,15 +36,39 @@ function New-ModelFixture {
         $model.ConcurrencyLimit = 10
         $model.Group = 'on-demand'
     }
-    $config = @{ Downloads = $downloads; Models = $modelData; Groups = @{ 'on-demand' = @{ Swap = $false; Exclusive = $false; Persistent = $false; Members = @('embed', 'rerank', 'gen') } }; HealthCheckTimeout = 120; ListenPort = 8410; StartPort = 5800 }
+    $pyRoot = Join-Path $CaseRoot 'py'
+    $hfRoot = Join-Path $CaseRoot 'hf'
+    $nltkRoot = Join-Path $CaseRoot 'nltk'
+    $servicesSource = Join-Path $CaseRoot 'services-src'
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'fixtures/wms_services') -Destination $servicesSource -Recurse
+    New-Item -ItemType Directory -Path (Join-Path $CaseRoot 'requirements') -Force | Out-Null
+    [IO.File]::WriteAllText((Join-Path $CaseRoot 'requirements/gliner.txt'), "gliner==0.2.26 \`n    --hash=sha256:aaaa`n")
+    [IO.File]::WriteAllText((Join-Path $CaseRoot 'requirements/minicheck.txt'), "transformers==4.57.6 \`n    --hash=sha256:bbbb`n")
+    $pythonPin = $downloads.Python
+    $pythonPin.Size = (Get-Item -LiteralPath (Join-Path $cache $pythonPin.Name)).Length
+    $dataStore = @{}
+    $nltk = New-DataPin $dataStore 'https://example.invalid/punkt_tab.zip' 'punkt-tab-zip'
+    $nltk.Name = 'punkt_tab.zip'
+    $services = [ordered]@{
+        gliner = @{ Lock = 'requirements/gliner.txt'; Ttl = 600; ConcurrencyLimit = 10; HfFiles = @(
+                (New-HfFile $dataStore 'urchade/gliner_multi-v2.1' '443d26d654e0324125a96bebd8e796c14ff2efe6' 'gliner_config.json'),
+                (New-HfFile $dataStore 'urchade/gliner_multi-v2.1' '443d26d654e0324125a96bebd8e796c14ff2efe6' 'model.safetensors'),
+                (New-HfFile $dataStore 'microsoft/mdeberta-v3-base' 'a0484667b22365f84929a935b5e50a51f71f159d' 'config.json')) }
+        minicheck = @{ Lock = 'requirements/minicheck.txt'; Ttl = 600; ConcurrencyLimit = 10; HfFiles = @(
+                (New-HfFile $dataStore 'lytang/MiniCheck-Flan-T5-Large' 'c3f6482d13e7cc81748e853723befc286f29d949' 'model.safetensors'),
+                (New-HfFile $dataStore 'lytang/MiniCheck-Flan-T5-Large' 'c3f6482d13e7cc81748e853723befc286f29d949' 'config.json'))
+            Sources = @((New-SourceFile $dataStore '__init__.py'), (New-SourceFile $dataStore 'inference.py'), (New-SourceFile $dataStore 'utils.py')); Nltk = $nltk }
+    }
+    $config = @{ Downloads = $downloads; Models = $modelData; Groups = @{ 'on-demand' = @{ Swap = $false; Exclusive = $false; Persistent = $false; Members = @('embed', 'rerank', 'gen', 'gliner', 'minicheck') } }; Services = $services; HealthCheckTimeout = 300; ListenPort = 8410; StartPort = 5800 }
     $configPath = Join-Path $CaseRoot 'config.psd1'
     Write-FixtureConfig $configPath $config
-    $state = @{ Events = [Collections.Generic.List[string]]::new(); ManifestPath = (Join-Path $destination 'install-manifest.json'); LlamaRoot = (Join-Path $destination 'bin/llama.cpp'); FoldersAtEmbed = @(); Service = 'Absent'; FailEmbed = $false; BadVector = $false; FailValidate = $false; FailVersion = $false; FailRestoreVersion = $false; RenameFailures = @{}; EmbedCalls = 0; EmbedResponses = [Collections.Generic.Queue[object]]::new(); Downloaded = @(); DownloadPaths = @(); ServeResponses = [Collections.Generic.Queue[object]]::new() }
+    $state = @{ Events = [Collections.Generic.List[string]]::new(); ManifestPath = (Join-Path $destination 'install-manifest.json'); LlamaRoot = (Join-Path $destination 'bin/llama.cpp'); FoldersAtEmbed = @(); Service = 'Absent'; FailEmbed = $false; BadVector = $false; FailValidate = $false; FailVersion = $false; FailRestoreVersion = $false; RenameFailures = @{}; EmbedCalls = 0; EmbedResponses = [Collections.Generic.Queue[object]]::new(); Downloaded = @(); DownloadPaths = @(); ServeResponses = [Collections.Generic.Queue[object]]::new(); Destination = $destination; DataStore = $dataStore; DataDownloaded = @(); WrongContent = @{}; FailPip = $false; FailPyVersion = $false; FailPrecheck = $false; ServiceCheckFailures = @{}; PrecheckArgs = @{}; RulesByPath = @{}; PreviousAtStop = [Collections.Generic.List[string]]::new() }
     $global:state = $state
     $actions = @{
         DestinationRoot = $destination; ModelRoot = $models; CacheRoot = $cache; ConfigPath = $configPath
+        PyRoot = $pyRoot; HfRoot = $hfRoot; NltkRoot = $nltkRoot; ServicesSource = $servicesSource
         AdministratorCheck = { $true }
-        DownloadAction = { param($url, $path) $state.Events.Add("download:$url"); $state.Downloaded += $url; $state.DownloadPaths += $path; [IO.File]::WriteAllText($path, 'downloaded-wrong') }
+        DownloadAction = { param($url, $path) $state.Events.Add("download:$url"); if ($state.DataStore.ContainsKey($url)) { $state.DataDownloaded += $url; $content = if ($state.WrongContent.ContainsKey($url)) { $state.WrongContent[$url] } else { $state.DataStore[$url] }; [IO.File]::WriteAllText($path, $content); return }; $state.Downloaded += $url; $state.DownloadPaths += $path; [IO.File]::WriteAllText($path, 'downloaded-wrong') }
         HashAction = { param($path) $state.Events.Add("hash:$(Split-Path -Leaf $path)"); (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant() }
         ExtractAction = {
             param($source, $target)
@@ -52,6 +77,8 @@ function New-ModelFixture {
             switch -Wildcard (Split-Path -Leaf $source) {
                 'llama-swap*' { [IO.File]::WriteAllText((Join-Path $target 'llama-swap.exe'), 'swap-exe') }
                 'llama-b*' { [IO.File]::WriteAllText((Join-Path $target 'llama-server.exe'), [IO.File]::ReadAllText($source)) }
+                'cpython-*' { $python = Join-Path $target 'python'; New-Item -ItemType Directory -Path $python -Force | Out-Null; [IO.File]::WriteAllText((Join-Path $python 'python.exe'), [IO.File]::ReadAllText($source)); [IO.File]::WriteAllText((Join-Path $python 'python312.dll'), 'python-dll') }
+                'punkt_tab*' { $english = Join-Path $target 'punkt_tab/english'; New-Item -ItemType Directory -Path $english -Force | Out-Null; [IO.File]::WriteAllText((Join-Path $english 'collocations.tab'), 'punkt') }
                 'cudart-*' { foreach ($name in @('cudart64_13.dll', 'cublas64_13.dll', 'cublasLt64_13.dll')) { [IO.File]::WriteAllText((Join-Path $target $name), $name) } }
             }
         }
@@ -59,35 +86,121 @@ function New-ModelFixture {
         ServiceQueryAction = { param($name) $state.Events.Add("query:$name"); $state.Service }
         RegisterAction = { param($name, $path) $state.Events.Add("register:$name"); $state.Service = 'Stopped' }
         StartAction = { param($name) $state.Events.Add("start:$name"); $state.Service = 'Running' }
-        StopAction = { param($name) $state.Events.Add("stop:$name"); $manifestState = if (Test-Path $state.ManifestPath) { (Get-Content $state.ManifestPath -Raw | ConvertFrom-Json).State } else { 'missing' }; $state.Events.Add("manifest-at-stop:$manifestState"); $state.Service = 'Stopped' }
+        StopAction = { param($name) $state.Events.Add("stop:$name"); $previous = Join-Path $state.Destination 'config.yaml.previous'; $state.PreviousAtStop.Add($(if (Test-Path -LiteralPath $previous) { [IO.File]::ReadAllText($previous) } else { '<none>' })); $manifestState = if (Test-Path $state.ManifestPath) { (Get-Content $state.ManifestPath -Raw | ConvertFrom-Json).State } else { 'missing' }; $state.Events.Add("manifest-at-stop:$manifestState"); $state.Service = 'Stopped' }
         RemoveAction = { param($name) $state.Events.Add("remove:$name"); $state.Service = 'Absent' }
         ProcessQueryAction = { param($path) @() }
         VersionAction = { param($path) $state.Events.Add("version:$path"); if ($state.FailVersion) { throw 'version failed' }; $content = [IO.File]::ReadAllText($path); if ($state.FailRestoreVersion -and $path -like '*current*' -and $content -eq 'llama-b12451') { throw 'restored version failed' }; $build = if ($content -match 'b(\d+)') { $Matches[1] } else { '12451' }; @{ ExitCode = 0; StandardError = "version: 1.0.0-dev (build $build, commit test)" } }
         EmbedCheckAction = { param($uri, $timeout) $state.Events.Add('embed'); $state.FoldersAtEmbed = @(Get-ChildItem $state.LlamaRoot -Directory -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Name); $state.EmbedCalls++; if ($state.EmbedResponses.Count) { return $state.EmbedResponses.Dequeue() }; if ($state.FailEmbed) { return @{ StatusCode = 503; Vector = @() } }; if ($state.BadVector) { return @{ StatusCode = 200; Vector = @(1, 2) } }; @{ StatusCode = 200; Vector = @(1..1024) } }
-        PermissionsAction = { param($path, $rules) $state.Events.Add('permissions'); $state.Rules = $rules }
-        RenameAction = { param($from, $to) $key = "$(Split-Path -Leaf $from)>$(Split-Path -Leaf $to)"; $state.Events.Add("rename:$key"); $manifestState = if (Test-Path $state.ManifestPath) { (Get-Content $state.ManifestPath -Raw | ConvertFrom-Json).State } else { 'missing' }; $state.Events.Add("manifest-at-rename:$manifestState"); if ($state.RenameFailures.ContainsKey($key) -and $state.RenameFailures[$key] -gt 0) { $state.RenameFailures[$key]--; throw "rename $key blocked" }; Move-Item -LiteralPath $from -Destination $to }
+        PermissionsAction = { param($path, $rules) $state.Events.Add("permissions:$path"); $state.Rules = $rules; $state.RulesByPath[$path] = $rules }
+        RenameAction = { param($from, $to) $key = "$(Split-Path -Leaf $from)>$(Split-Path -Leaf $to)"; $state.Events.Add("rename:$key"); $manifestState = if (Test-Path $state.ManifestPath) { (Get-Content $state.ManifestPath -Raw | ConvertFrom-Json).State } else { 'missing' }; $state.Events.Add("manifest-at-rename:$manifestState"); if (Test-Path -LiteralPath (Join-Path $from '.complete')) { $state.Events.Add("complete-before-rename:$key") }; if ($state.RenameFailures.ContainsKey($key) -and $state.RenameFailures[$key] -gt 0) { $state.RenameFailures[$key]--; throw "rename $key blocked" }; Move-Item -LiteralPath $from -Destination $to }
         SleepAction = { param($seconds) $state.Events.Add("sleep:$seconds") }
         CopyAction = { param($from, $to) $state.Events.Add('copy:winsw'); Copy-Item -LiteralPath $from -Destination $to -Force }
         ServeStatusAction = { $state.Events.Add('serve:status'); if ($state.ServeResponses.Count) { $next = $state.ServeResponses.Dequeue(); if ($next -is [string]) { throw $next }; return $next }; @{ Installed = $true; Config = @{}; DnsName = 'wsopticon1.tail4cf2f3.ts.net' } }
         ServeSetAction = { param($port, $target) $state.Events.Add("serve:set:${port}:$target"); $state.Events.Add("serve:manifest:$((Get-Content $state.ManifestPath -Raw | ConvertFrom-Json).State)") }
         ServeOffAction = { param($port) $state.Events.Add("serve:off:$port") }
+        PipAction = { param($python, [string[]] $arguments) $state.Events.Add("pip:$($arguments -join ' ')"); if ($state.FailPip) { throw 'pip failed' }; $index = [Array]::IndexOf($arguments, '--target'); if ($index -ge 0) { New-Item -ItemType Directory -Path $arguments[$index + 1] -Force | Out-Null; [IO.File]::WriteAllText((Join-Path $arguments[$index + 1] 'installed.txt'), 'packages') } }
+        PythonCheckAction = {
+            param($python, [string[]] $arguments)
+            if ($arguments -contains '--check') {
+                $service = $arguments[[Array]::IndexOf($arguments, '--service') + 1]
+                $state.Events.Add("precheck:$service"); $state.PrecheckArgs[$service] = @($python) + $arguments
+                if ($state.FailPrecheck) { return @{ ExitCode = 3; Output = 'load failed' } }
+                return @{ ExitCode = 0; Output = 'ok' }
+            }
+            $state.Events.Add("pyversion:$(Split-Path -Leaf (Split-Path -Parent $python))")
+            if ($state.FailPyVersion) { return @{ ExitCode = 1; Output = 'broken' } }
+            @{ ExitCode = 0; Output = ([IO.File]::ReadAllText($python) -replace '^python-', '') }
+        }
+        ServiceCheckAction = { param($name, $baseUrl, $timeout) $state.Events.Add("servicecheck:$name"); if ($state.ServiceCheckFailures[$name] -gt 0) { $state.ServiceCheckFailures[$name]--; throw "service check $name failed" } }
     }
-    @{ Config = $config; ConfigPath = $configPath; Params = $actions; State = $state; Destination = $destination; Models = $models; Cache = $cache }
+    @{ Config = $config; ConfigPath = $configPath; Params = $actions; State = $state; Destination = $destination; Models = $models; Cache = $cache; CaseRoot = $CaseRoot; PyRoot = $pyRoot; HfRoot = $hfRoot; NltkRoot = $nltkRoot; ServicesSource = $servicesSource }
+}
+
+function ConvertTo-Psd1Literal {
+    param($Value)
+    if ($null -eq $Value) { return '$null' }
+    if ($Value -is [bool]) { return "`$$($Value.ToString().ToLowerInvariant())" }
+    if ($Value -is [int] -or $Value -is [long]) { return "$Value" }
+    if ($Value -is [string]) { return "'$($Value.Replace("'", "''"))'" }
+    if ($Value -is [Collections.IDictionary]) { return '@{ ' + (@(foreach ($key in $Value.Keys) { "'$key' = $(ConvertTo-Psd1Literal $Value[$key])" }) -join '; ') + ' }' }
+    if ($Value -is [Collections.IEnumerable]) { return '@(' + (@(foreach ($item in $Value) { ConvertTo-Psd1Literal $item }) -join ', ') + ')' }
+    throw "Unsupported fixture value: $Value"
 }
 
 function Write-FixtureConfig {
     param($Path, $Config)
-    # ConvertTo-Json is a literal-compatible fixture format only; the installer reads .psd1.
-    $literal = "@{ Downloads = @{ "
-    foreach ($key in @('WinSW', 'Swap', 'Llama', 'Cudart')) { $p = $Config.Downloads[$key]; $literal += "$key = @{ Name = '$($p.Name)'; Url = '$($p.Url)'; Version = '$($p.Version)'; Hash = '$($p.Hash)' }; " }
-    $literal += "}; Models = @{ "
-    foreach ($key in @('embed', 'rerank', 'gen')) { $p = $Config.Models[$key]; $literal += "$key = @{ Name = '$($p.Name)'; Url = '$($p.Url)'; Hash = '$($p.Hash)'; Context = $($p.Context); Ttl = $($p.Ttl); ConcurrencyLimit = $($p.ConcurrencyLimit); Group = '$($p.Group)'; Flags = '$($p.Flags)' }; " }
-    $group = $Config.Groups['on-demand']
-    $literal += "}; Groups = @{ 'on-demand' = @{ Swap = `$$($group.Swap.ToString().ToLowerInvariant()); Exclusive = `$$($group.Exclusive.ToString().ToLowerInvariant()); Persistent = `$$($group.Persistent.ToString().ToLowerInvariant()); Members = @('embed','rerank','gen') } }; HealthCheckTimeout = $($Config.HealthCheckTimeout); ListenPort = $($Config.ListenPort); StartPort = $($Config.StartPort)"
-    if ($Config.ContainsKey('Publish')) { $literal += "; Publish = @{ Enabled = `$$($Config.Publish.Enabled.ToString().ToLowerInvariant()); HttpsPort = $($Config.Publish.HttpsPort) }" }
-    $literal += ' }'
-    [IO.File]::WriteAllText($Path, $literal)
+    # The installer reads .psd1, so the fixture writes its configuration as a PowerShell data literal.
+    [IO.File]::WriteAllText($Path, (ConvertTo-Psd1Literal $Config))
 }
+
+function Get-TextHash { param([string] $Text) ([BitConverter]::ToString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($Text))) -replace '-').ToLowerInvariant() }
+function New-DataPin { param($Store, [string] $Url, [string] $Content) $Store[$Url] = $Content; @{ Url = $Url; Size = [Text.Encoding]::UTF8.GetByteCount($Content); Hash = (Get-TextHash $Content) } }
+function New-HfFile { param($Store, [string] $Repo, [string] $Commit, [string] $Path) $pin = New-DataPin $Store "https://huggingface.co/$Repo/resolve/$Commit/$Path" "hf:$Repo/$Path"; $pin.Remove('Url'); $pin.Repo = $Repo; $pin.Commit = $Commit; $pin.Path = $Path; $pin }
+function New-SourceFile { param($Store, [string] $Name) $pin = New-DataPin $Store "https://example.invalid/minicheck/$Name" "source:$Name"; $pin.Name = $Name; $pin }
+function Get-FileText { param([string] $Path) [IO.File]::ReadAllText($Path) }
+function Get-Bytes64 { param([string] $Path) [Convert]::ToBase64String([IO.File]::ReadAllBytes($Path)) }
+function Get-Yaml { param($Fixture) Get-Content -LiteralPath (Join-Path $Fixture.Destination 'config.yaml') -Raw | ConvertFrom-Yaml }
+function Get-EventCount { param($Fixture, [string] $Pattern) @($Fixture.State.Events | Where-Object { $_ -like $Pattern }).Count }
+function Get-EventsAfterLastStop { param($Fixture) $events = $Fixture.State.Events.ToArray(); $last = [Array]::LastIndexOf($events, 'stop:wms-llama-swap'); if ($last -lt 0 -or $last -eq $events.Count - 1) { return @() }; $events[($last + 1)..($events.Count - 1)] }
+function Get-RepairEvents {
+    param($Fixture)
+    # The start-of-run repair ends where the main run first sets folder permissions, or with the run when nothing changes.
+    $events = @($Fixture.State.Events)
+    $end = -1
+    for ($i = 0; $i -lt $events.Count; $i++) { if ($events[$i] -like 'permissions:*') { $end = $i; break } }
+    if ($end -lt 0) { return $events }
+    if ($end -eq 0) { return @() }
+    $events[0..($end - 1)]
+}
+function Get-PythonHash { param([string] $Folder) Get-TextHash ((Get-FileHash -LiteralPath (Join-Path $Folder 'python.exe') -Algorithm SHA256).Hash.ToLowerInvariant() + "`n" + (Get-FileHash -LiteralPath (Join-Path $Folder 'python312.dll') -Algorithm SHA256).Hash.ToLowerInvariant()) }
+function Get-EnvKey { param($Fixture, [string] $Service) $lock = (Get-FileText (Join-Path $Fixture.CaseRoot $Fixture.Config.Services[$Service].Lock)).Replace("`r`n", "`n"); (Get-TextHash ($lock + $Fixture.Config.Downloads.Python.Hash)).Substring(0, 12) }
+function Set-PythonFolder { param($Fixture, [string] $Name, [string] $Content) $dir = Join-Path $Fixture.Destination "bin/python/$Name"; New-Item -ItemType Directory -Path $dir -Force | Out-Null; [IO.File]::WriteAllText((Join-Path $dir 'python.exe'), $Content); [IO.File]::WriteAllText((Join-Path $dir 'python312.dll'), 'python-dll') }
+function Save-TestManifest { param($Fixture, $Manifest) $Manifest | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath (Join-Path $Fixture.Destination 'install-manifest.json') }
+function Set-NewPythonPin {
+    param($Fixture, [string] $Version = '3.12.17')
+    $pin = $Fixture.Config.Downloads.Python
+    $pin.Name = "cpython-$Version+20261215-x86_64-pc-windows-msvc-install_only.tar.gz"
+    $pin.Version = $Version
+    $path = Join-Path $Fixture.Cache $pin.Name
+    [IO.File]::WriteAllText($path, "python-$Version")
+    $pin.Hash = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
+    $pin.Size = (Get-Item -LiteralPath $path).Length
+    Write-FixtureConfig $Fixture.ConfigPath $Fixture.Config
+}
+function Get-InstallerFunction {
+    param([string] $Name)
+    $ast = [Management.Automation.Language.Parser]::ParseFile($installer, [ref] $null, [ref] $null)
+    $function = $ast.Find({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $Name }, $true)
+    if (-not $function) { throw "install.ps1 has no function $Name" }
+    $function.Extent.Text
+}
+function Start-StubServer {
+    param([object[]] $Responses)
+    $probe = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+    $probe.Start(); $port = $probe.LocalEndpoint.Port; $probe.Stop()
+    $listener = [Net.HttpListener]::new()
+    $listener.Prefixes.Add("http://127.0.0.1:$port/")
+    $listener.Start()
+    $requests = [Collections.Concurrent.ConcurrentQueue[object]]::new()
+    $job = Start-ThreadJob -ArgumentList $listener, $Responses, $requests -ScriptBlock {
+        param($listener, $responses, $requests)
+        foreach ($response in $responses) {
+            $context = $listener.GetContext()
+            $body = [IO.StreamReader]::new($context.Request.InputStream).ReadToEnd()
+            $requests.Enqueue(@{ Path = $context.Request.Url.AbsolutePath; Body = $body })
+            $context.Response.StatusCode = $response.Status
+            if ($response.RetryAfter) { $context.Response.AddHeader('Retry-After', [string] $response.RetryAfter) }
+            $bytes = [Text.Encoding]::UTF8.GetBytes($response.Body)
+            $context.Response.ContentType = 'application/json'
+            $context.Response.ContentLength64 = $bytes.Length
+            $context.Response.OutputStream.Write($bytes, 0, $bytes.Length)
+            $context.Response.Close()
+        }
+    }
+    @{ BaseUrl = "http://127.0.0.1:$port"; Requests = $requests; Job = $job; Listener = $listener }
+}
+function Stop-StubServer { param($Stub) $Stub.Listener.Stop(); $Stub.Listener.Close(); $null = $Stub.Job | Wait-Job -Timeout 5; $Stub.Job | Remove-Job -Force }
+
 
 function Invoke-Install { param($Fixture, [switch] $Uninstall) $testArgs = $Fixture.Params; & $installer @testArgs -Uninstall:$Uninstall }
 function Get-Manifest { param($Fixture) Get-Content -LiteralPath (Join-Path $Fixture.Destination 'install-manifest.json') -Raw | ConvertFrom-Json }
@@ -207,11 +320,11 @@ Describe 'model service installer' {
     It 'P3 verifies inputs before staging and installs the fixed file layout' {
         Invoke-Install $f
         $events = @($f.State.Events)
-        ($events | Where-Object { $_ -eq 'permissions' }).Count | Should -Be 1
+        ($events | Where-Object { $_ -eq "permissions:$($f.Destination)" }).Count | Should -Be 1
         ($events | Where-Object { $_ -eq 'validate' }).Count | Should -Be 1
         ($events | Where-Object { $_ -eq 'register:wms-llama-swap' }).Count | Should -Be 1
         ($events | Where-Object { $_ -eq 'start:wms-llama-swap' }).Count | Should -Be 1
-        ($events.IndexOf('permissions') -gt $events.IndexOf('hash:Qwen3-4B-Q4_K_M.gguf')) | Should -BeTrue
+        ($events.IndexOf("permissions:$($f.Destination)") -gt $events.IndexOf('hash:Qwen3-4B-Q4_K_M.gguf')) | Should -BeTrue
         ($events.IndexOf('register:wms-llama-swap') -gt $events.IndexOf('validate')) | Should -BeTrue
         $events | Should -Contain 'manifest-at-rename:partial'
         foreach ($name in @('llama-server.exe', 'cudart64_13.dll', 'cublas64_13.dll', 'cublasLt64_13.dll')) { Test-Path (Join-Path $f.Destination "bin/llama.cpp/current/$name") | Should -BeTrue }
@@ -223,14 +336,14 @@ Describe 'model service installer' {
     It 'P4 generates parsed YAML from every configured role and group value' {
         Invoke-Install $f
         $yaml = Get-Content (Join-Path $f.Destination 'config.yaml') -Raw | ConvertFrom-Yaml
-        @($yaml.models.Keys | Sort-Object) | Should -Be @('embed', 'gen', 'rerank')
+        @($yaml.models.Keys | Sort-Object) | Should -Be @(@($f.Config.Models.Keys) + @($f.Config.Services.Keys) | Sort-Object)
         @($yaml.groups.Keys) | Should -Be @('on-demand')
         $yaml.groups['on-demand'].swap | Should -BeFalse
         $yaml.groups['on-demand'].exclusive | Should -BeFalse
         $yaml.groups['on-demand'].persistent | Should -BeFalse
-        @($yaml.groups['on-demand'].members | Sort-Object) | Should -Be @('embed', 'gen', 'rerank')
-        $yaml.healthCheckTimeout | Should -Be 120
-        foreach ($role in @('embed', 'rerank', 'gen')) {
+        @($yaml.groups['on-demand'].members | Sort-Object) | Should -Be @(@($f.Config.Models.Keys) + @($f.Config.Services.Keys) | Sort-Object)
+        $yaml.healthCheckTimeout | Should -Be $f.Config.HealthCheckTimeout
+        foreach ($role in @($f.Config.Models.Keys)) {
             $model = $yaml.models[$role]
             $model.ttl | Should -Be 600
             $model.concurrencyLimit | Should -Be 10
@@ -363,18 +476,19 @@ Describe 'model service installer' {
         Assert-InitialInstall $f
         Set-NewLlamaPin $f
         $f.State.FailEmbed = $true
-        { Invoke-Install $f } | Should -Throw '*restored build did not serve*'
-        Test-Path (Join-Path $f.Destination 'bin/llama.cpp/current') | Should -BeTrue
-        @(Get-ChildItem (Join-Path $f.Destination 'bin/llama.cpp') -Directory).Count | Should -BeGreaterThan 1
+        { Invoke-Install $f } | Should -Throw '*The restored install did not serve:*'
+        @(Get-ChildItem (Join-Path $f.Destination 'bin/llama.cpp') -Directory | Select-Object -ExpandProperty Name) | Should -Be @('current')
+        Get-FileText (Join-Path $f.Destination 'bin/llama.cpp/current/llama-server.exe') | Should -BeExactly 'llama-b12451'
     }
 
-    It 'P7d refuses a restored build whose version check fails before deleting folders' {
+    It 'P7d puts the old build back without a version check and throws the original failure' {
         Assert-InitialInstall $f
         Set-NewLlamaPin $f
         $f.State.EmbedResponses.Enqueue(@{ StatusCode = 503; Vector = @() })
         $f.State.FailRestoreVersion = $true
-        { Invoke-Install $f } | Should -Throw '*restored build did not serve*restored version failed*'
-        @(Get-ChildItem (Join-Path $f.Destination 'bin/llama.cpp') -Directory).Count | Should -BeGreaterThan 1
+        { Invoke-Install $f } | Should -Throw 'The embeddings check failed.'
+        @($f.State.Events | Where-Object { $_ -like 'version:*current*' }).Count | Should -Be 1
+        Get-FileText (Join-Path $f.Destination 'bin/llama.cpp/current/llama-server.exe') | Should -BeExactly 'llama-b12451'
     }
 
     It 'P7d refuses a staged version failure without stopping the service' {
@@ -402,7 +516,7 @@ Describe 'model service installer' {
         $f.State.Events.Contains('embed') | Should -BeTrue
         $events = @($f.State.Events)
         foreach ($event in @($events | Where-Object { $_ -like 'rename:*' })) { $events.IndexOf('stop:wms-llama-swap') | Should -BeLessThan $events.IndexOf($event) }
-        if ($Scenario -ne 'previous-only') { $f.State.FoldersAtEmbed.Count | Should -BeGreaterThan 1 }
+        @($f.State.FoldersAtEmbed) | Should -Be @('current')
     }
 
     It 'P7e refuses an interrupted tree with no matching build and lists its hashes' {
@@ -556,7 +670,7 @@ Describe 'model service installer' {
     It 'P13 sets the exact destination permissions before extraction' {
         Invoke-Install $f
         $f.State.Rules | Should -Be @('SYSTEM:FullControl', 'Administrators:FullControl', 'Users:Read', 'Inheritance:Disabled')
-        ($f.State.Events.IndexOf('permissions') -lt @($f.State.Events | Where-Object { $_ -like 'extract:*' } | ForEach-Object { $f.State.Events.IndexOf($_) } | Measure-Object -Minimum).Minimum) | Should -BeTrue
+        ($f.State.Events.IndexOf("permissions:$($f.Destination)") -lt @($f.State.Events | Where-Object { $_ -like 'extract:*' } | ForEach-Object { $f.State.Events.IndexOf($_) } | Measure-Object -Minimum).Minimum) | Should -BeTrue
     }
 }
 
@@ -803,5 +917,583 @@ Describe 'Tailscale Serve publishing' {
             }
         }
         $forbidden.Count | Should -Be 0
+    }
+}
+
+Describe 'python services' {
+    BeforeEach {
+        $script:f = New-ModelFixture (Join-Path $TestDrive ([guid]::NewGuid().ToString()))
+        $script:services = @('gliner', 'minicheck')
+        $script:rules = @('SYSTEM:FullControl', 'Administrators:FullControl', 'Users:Read', 'Inheritance:Disabled')
+    }
+
+    It 'P1 places Python, model data, sources and punkt_tab, builds both environments and checks them before the start' {
+        Invoke-Install $f
+        $events = @($f.State.Events)
+        $m = Get-Manifest $f
+        $m.State | Should -BeExactly 'complete'
+        $current = Join-Path $f.Destination 'bin/python/current'
+        Get-FileText (Join-Path $current 'python.exe') | Should -BeExactly 'python-3.12.16'
+        $m.PythonHash | Should -BeExactly (Get-PythonHash $current)
+        $m.PythonVersion | Should -BeExactly '3.12.16'
+        foreach ($service in $services) {
+            foreach ($file in $f.Config.Services[$service].HfFiles) {
+                $repo = Join-Path $f.HfRoot "hub/models--$($file.Repo.Replace('/', '--'))"
+                Get-FileText (Join-Path $repo "snapshots/$($file.Commit)/$($file.Path)") | Should -BeExactly "hf:$($file.Repo)/$($file.Path)"
+                Get-FileText (Join-Path $repo 'refs/main') | Should -BeExactly $file.Commit
+            }
+        }
+        $servicesRoot = Join-Path $f.Destination "services/$($m.ServicesHash)"
+        foreach ($source in $f.Config.Services.minicheck.Sources) { Get-FileText (Join-Path $servicesRoot "minicheck/$($source.Name)") | Should -BeExactly "source:$($source.Name)" }
+        Get-FileText (Join-Path $servicesRoot 'workstation/wms_services/__main__.py') | Should -BeExactly (Get-FileText (Join-Path $f.ServicesSource '__main__.py'))
+        Get-FileText (Join-Path $f.NltkRoot 'tokenizers/punkt_tab/english/collocations.tab') | Should -BeExactly 'punkt'
+        @(Get-ChildItem -LiteralPath (Join-Path $f.NltkRoot 'tokenizers/punkt') -Force).Count | Should -Be 0
+        $wheels = Join-Path $f.Cache 'wheels'
+        foreach ($service in $services) {
+            $lock = Join-Path $f.CaseRoot $f.Config.Services[$service].Lock
+            $envName = "$service-$(Get-EnvKey $f $service)"
+            $environment = Join-Path $f.PyRoot $envName
+            $download = "pip:download --only-binary :all: --require-hashes --no-deps -r $lock -d $wheels --extra-index-url https://download.pytorch.org/whl/cu128"
+            $install = "pip:install --no-index --find-links $wheels --require-hashes --no-deps --only-binary :all: --target $environment.partial -r $lock"
+            $events | Should -Contain $download
+            $events | Should -Contain $install
+            $events.IndexOf($download) | Should -BeLessThan $events.IndexOf($install)
+            Test-Path -LiteralPath (Join-Path $environment '.complete') | Should -BeTrue
+            $m.Envs.$service | Should -BeExactly $envName
+            $events.IndexOf("precheck:$service") | Should -BeLessThan $events.IndexOf('start:wms-llama-swap')
+            $f.State.PrecheckArgs[$service] | Should -Be @((Join-Path $f.Destination 'bin/python/staging/python.exe'), '-B', '-I', (Join-Path $servicesRoot 'workstation/wms_services/__main__.py'), '--service', $service, '--packages', $environment, '--hf-home', $f.HfRoot, '--nltk-data', $f.NltkRoot, '--check')
+        }
+    }
+
+    It 'P2 writes each service entry with the exact command and five group members' {
+        Invoke-Install $f
+        $yaml = Get-Yaml $f
+        $m = Get-Manifest $f
+        $dest = $f.Destination.Replace('\', '/')
+        @($yaml.models.Keys | Sort-Object) | Should -Be @('embed', 'gen', 'gliner', 'minicheck', 'rerank')
+        foreach ($service in $services) {
+            $entry = $yaml.models[$service]
+            $entry.cmd | Should -BeExactly "$dest/bin/python/current/python.exe -B -I $dest/services/$($m.ServicesHash)/workstation/wms_services/__main__.py --service $service --packages $($f.PyRoot)/$service-$(Get-EnvKey $f $service) --hf-home $($f.HfRoot) --nltk-data $($f.NltkRoot) --port `${PORT}"
+            $entry.cmd | Should -Not -Match '\\'
+            $entry.proxy | Should -BeExactly 'http://127.0.0.1:${PORT}'
+            $entry.ttl | Should -Be 600
+            $entry.concurrencyLimit | Should -Be 10
+        }
+        @($yaml.groups['on-demand'].members | Sort-Object) | Should -Be @('embed', 'gen', 'gliner', 'minicheck', 'rerank')
+        $yaml.healthCheckTimeout | Should -Be 300
+    }
+
+    It 'P2 refuses a space or quote in <Root> before any download' -ForEach @(
+        @{ Root = 'PyRoot'; Leaf = 'py root' }
+        @{ Root = 'HfRoot'; Leaf = "hf'root" }
+        @{ Root = 'NltkRoot'; Leaf = 'nltk"root' }
+        @{ Root = 'DestinationRoot'; Leaf = 'dest root' }
+    ) {
+        $f.Params[$Root] = Join-Path $f.CaseRoot $Leaf
+        { Invoke-Install $f } | Should -Throw "*$Root*"
+        @($f.State.Events | Where-Object { $_ -like 'download:*' }).Count | Should -Be 0
+        Test-Path -LiteralPath $f.Destination | Should -BeFalse
+    }
+
+    It 'P3 checks each service once after the start and changes nothing on a rerun' {
+        Invoke-Install $f
+        $events = @($f.State.Events)
+        foreach ($service in $services) {
+            Get-EventCount $f "servicecheck:$service" | Should -Be 1
+            $events.IndexOf("servicecheck:$service") | Should -BeGreaterThan $events.IndexOf('start:wms-llama-swap')
+        }
+        $f.State.Events.Clear()
+        @(Invoke-Install $f) | Should -Be @('No changes required.')
+        @($f.State.Events | Where-Object { $_ -match '^(pip|pyversion|precheck|servicecheck|stop|start):' }).Count | Should -Be 0
+    }
+
+    It 'P4 rebuilds only the environment whose lock changed and removes the old folder' {
+        Assert-InitialInstall $f
+        $oldKey = Get-EnvKey $f 'gliner'
+        $miniKey = Get-EnvKey $f 'minicheck'
+        [IO.File]::AppendAllText((Join-Path $f.CaseRoot 'requirements/gliner.txt'), "regex==2026.11.1 \`n    --hash=sha256:cccc`n")
+        Invoke-Install $f
+        $newKey = Get-EnvKey $f 'gliner'
+        $newKey | Should -Not -Be $oldKey
+        $installs = @($f.State.Events | Where-Object { $_ -like 'pip:install*' })
+        $installs.Count | Should -Be 1
+        $installs[0] | Should -BeLike "*gliner-$newKey.partial*"
+        (Get-Yaml $f).models.gliner.cmd | Should -BeLike "*--packages $($f.PyRoot)/gliner-$newKey *"
+        foreach ($service in $services) { Get-EventCount $f "servicecheck:$service" | Should -Be 1 }
+        Test-Path -LiteralPath (Join-Path $f.PyRoot "gliner-$oldKey") | Should -BeFalse
+        Test-Path -LiteralPath (Join-Path $f.PyRoot "gliner-$newKey/.complete") | Should -BeTrue
+        Test-Path -LiteralPath (Join-Path $f.PyRoot "minicheck-$miniKey/.complete") | Should -BeTrue
+        (Get-Manifest $f).Envs.gliner | Should -BeExactly "gliner-$newKey"
+    }
+
+    It 'P5 copies changed service code to a new services folder and removes the old one' {
+        Assert-InitialInstall $f
+        $old = (Get-Manifest $f).ServicesHash
+        [IO.File]::AppendAllText((Join-Path $f.ServicesSource 'cli.py'), "# changed`n")
+        Invoke-Install $f
+        $new = (Get-Manifest $f).ServicesHash
+        $new | Should -Match '^[0-9a-f]{12}$'
+        $new | Should -Not -Be $old
+        Test-Path -LiteralPath (Join-Path $f.Destination "services/$new/.complete") | Should -BeTrue
+        Test-Path -LiteralPath (Join-Path $f.Destination "services/$old") | Should -BeFalse
+        (Get-Yaml $f).models.minicheck.cmd | Should -BeLike "*/services/$new/workstation/*"
+        foreach ($service in $services) { Get-EventCount $f "servicecheck:$service" | Should -Be 1 }
+        Get-EventCount $f 'pip:*' | Should -Be 0
+    }
+
+    It 'P6 stages a new Python pin, rebuilds both environments and swaps through previous' {
+        Assert-InitialInstall $f
+        $oldHash = (Get-Manifest $f).PythonHash
+        Set-NewPythonPin $f
+        Invoke-Install $f
+        $events = @($f.State.Events)
+        $stop = $events.IndexOf('stop:wms-llama-swap')
+        $events.IndexOf('pyversion:staging') | Should -BeLessThan $stop
+        Get-EventCount $f 'pip:install*' | Should -Be 2
+        $events.IndexOf('rename:current>previous') | Should -BeGreaterThan $stop
+        $events.IndexOf('rename:staging>current') | Should -BeGreaterThan $events.IndexOf('rename:current>previous')
+        $current = Join-Path $f.Destination 'bin/python/current'
+        Get-FileText (Join-Path $current 'python.exe') | Should -BeExactly 'python-3.12.17'
+        $m = Get-Manifest $f
+        $m.PythonVersion | Should -BeExactly '3.12.17'
+        $m.PythonHash | Should -BeExactly (Get-PythonHash $current)
+        $m.PythonHash | Should -Not -Be $oldHash
+        @(Get-ChildItem -LiteralPath (Join-Path $f.Destination 'bin/python') -Directory | Select-Object -ExpandProperty Name) | Should -Be @('current')
+        @(Get-ChildItem -LiteralPath $f.PyRoot -Directory | Select-Object -ExpandProperty Name | Sort-Object) | Should -Be @("gliner-$(Get-EnvKey $f 'gliner')", "minicheck-$(Get-EnvKey $f 'minicheck')")
+    }
+
+    It 'P7 rebuilds an environment whose .complete marker is missing' {
+        Assert-InitialInstall $f
+        $key = Get-EnvKey $f 'gliner'
+        Remove-Item -Force -LiteralPath (Join-Path $f.PyRoot "gliner-$key/.complete")
+        $output = @(Invoke-Install $f)
+        $output | Should -Not -Contain 'No changes required.'
+        $installs = @($f.State.Events | Where-Object { $_ -like 'pip:install*' })
+        $installs.Count | Should -Be 1
+        $installs[0] | Should -BeLike "*gliner-$key.partial*"
+        Test-Path -LiteralPath (Join-Path $f.PyRoot "gliner-$key/.complete") | Should -BeTrue
+    }
+
+    It 'P8 throws before the stop when <Name> fails' -ForEach @(
+        @{ Name = 'pip'; Flag = 'FailPip'; Message = '*pip failed*' }
+        @{ Name = 'the Python version check'; Flag = 'FailPyVersion'; Message = '*Python version*3.12.17*' }
+        @{ Name = 'the service --check'; Flag = 'FailPrecheck'; Message = '*gliner*exit 3*' }
+    ) {
+        Assert-InitialInstall $f
+        $manifest = Get-FileText (Join-Path $f.Destination 'install-manifest.json')
+        Set-NewPythonPin $f
+        $f.State[$Flag] = $true
+        { Invoke-Install $f } | Should -Throw $Message
+        $f.State.Events | Should -Not -Contain 'stop:wms-llama-swap'
+        Get-FileText (Join-Path $f.Destination 'bin/python/current/python.exe') | Should -BeExactly 'python-3.12.16'
+        Get-FileText (Join-Path $f.Destination 'install-manifest.json') | Should -BeExactly $manifest
+        if ($Flag -ne 'FailPrecheck') { @($f.State.Events | Where-Object { $_ -like 'rename:*.partial>*' }).Count | Should -Be 0 }
+    }
+
+    It 'P9 keeps the old folders and the live config when a service check fails after the start' {
+        Assert-InitialInstall $f
+        $live = Get-Bytes64 (Join-Path $f.Destination 'config.yaml')
+        $oldKey = Get-EnvKey $f 'gliner'
+        $oldServices = (Get-Manifest $f).ServicesHash
+        [IO.File]::AppendAllText((Join-Path $f.CaseRoot 'requirements/gliner.txt'), "regex==2026.11.1 \`n    --hash=sha256:cccc`n")
+        [IO.File]::AppendAllText((Join-Path $f.ServicesSource 'cli.py'), "# changed`n")
+        $f.State.ServiceCheckFailures['gliner'] = 1
+        { Invoke-Install $f } | Should -Throw '*service check gliner failed*'
+        (Get-Manifest $f).State | Should -BeExactly 'partial'
+        Get-Bytes64 (Join-Path $f.Destination 'config.yaml') | Should -BeExactly $live
+        Test-Path -LiteralPath (Join-Path $f.PyRoot "gliner-$oldKey") | Should -BeTrue
+        Test-Path -LiteralPath (Join-Path $f.Destination "services/$oldServices") | Should -BeTrue
+        Invoke-Install $f
+        (Get-Manifest $f).State | Should -BeExactly 'complete'
+        Test-Path -LiteralPath (Join-Path $f.PyRoot "gliner-$oldKey") | Should -BeFalse
+        Test-Path -LiteralPath (Join-Path $f.Destination "services/$oldServices") | Should -BeFalse
+    }
+
+    It 'P10 puts back both binaries and both files when a llama check fails after a Python and llama change' {
+        Assert-InitialInstall $f
+        $before = Get-Manifest $f
+        $config = Get-Bytes64 (Join-Path $f.Destination 'config.yaml')
+        $xml = Get-Bytes64 (Join-Path $f.Destination 'wms-llama-swap.xml')
+        Set-NewPythonPin $f
+        Set-NewLlamaPin $f
+        $f.State.EmbedResponses.Enqueue(@{ StatusCode = 503; Vector = @() })
+        { Invoke-Install $f } | Should -Throw 'The embeddings check failed.'
+        Get-EventCount $f 'stop:wms-llama-swap' | Should -Be 2
+        Get-PythonHash (Join-Path $f.Destination 'bin/python/current') | Should -BeExactly $before.PythonHash
+        Get-FileText (Join-Path $f.Destination 'bin/llama.cpp/current/llama-server.exe') | Should -BeExactly 'llama-b12451'
+        Get-Bytes64 (Join-Path $f.Destination 'config.yaml') | Should -BeExactly $config
+        Get-Bytes64 (Join-Path $f.Destination 'wms-llama-swap.xml') | Should -BeExactly $xml
+        $after = @(Get-EventsAfterLastStop $f)
+        $after | Should -Contain 'start:wms-llama-swap'
+        $after | Should -Contain 'embed'
+        $m = Get-Manifest $f
+        $m.State | Should -BeExactly 'partial'
+        $m.PythonHash | Should -BeExactly $before.PythonHash
+        $m.LlamaServerHash | Should -BeExactly $before.LlamaServerHash
+    }
+
+    It 'P11 refuses a wrong <Name> download and keeps nothing at its final path' -ForEach @(
+        @{ Name = 'model file'; Kind = 'hf'; Wrong = 'short' }
+        @{ Name = 'model file hash'; Kind = 'hf'; Wrong = 'same' }
+        @{ Name = 'MiniCheck source'; Kind = 'source'; Wrong = 'short' }
+        @{ Name = 'punkt_tab archive'; Kind = 'nltk'; Wrong = 'same' }
+    ) {
+        switch ($Kind) {
+            'hf' { $pin = $f.Config.Services.gliner.HfFiles[0]; $url = "https://huggingface.co/$($pin.Repo)/resolve/$($pin.Commit)/$($pin.Path)"; $final = Join-Path $f.HfRoot "hub/models--urchade--gliner_multi-v2.1/snapshots/$($pin.Commit)/$($pin.Path)"; $label = $pin.Path }
+            'source' { $pin = $f.Config.Services.minicheck.Sources[2]; $url = $pin.Url; $final = Join-Path $f.Cache "minicheck/$($pin.Name)"; $label = $pin.Name }
+            'nltk' { $pin = $f.Config.Services.minicheck.Nltk; $url = $pin.Url; $final = Join-Path $f.Cache $pin.Name; $label = $pin.Name }
+        }
+        $f.State.WrongContent[$url] = if ($Wrong -eq 'short') { 'x' } else { 'x' * $pin.Size }
+        { Invoke-Install $f } | Should -Throw "*$label*"
+        Test-Path -LiteralPath $final | Should -BeFalse
+        Test-Path -LiteralPath (Join-Path $f.Destination 'services') | Should -BeFalse
+        Test-Path -LiteralPath (Join-Path $f.NltkRoot 'tokenizers/punkt_tab') | Should -BeFalse
+    }
+
+    It 'P11 refuses a file whose size differs from its pin even when the content is right' {
+        $f.Config.Services.minicheck.Sources[0].Size = 999
+        Write-FixtureConfig $f.ConfigPath $f.Config
+        { Invoke-Install $f } | Should -Throw '*Size mismatch for __init__.py*999*'
+        Test-Path -LiteralPath (Join-Path $f.Cache 'minicheck/__init__.py') | Should -BeFalse
+    }
+
+    It 'P12 extracts tar.gz archives with tar.exe and zip archives with Expand-Archive' {
+        $ast = [Management.Automation.Language.Parser]::ParseFile($installer, [ref] $null, [ref] $null)
+        $assignment = $ast.Find({ param($node) $node -is [Management.Automation.Language.AssignmentStatementAst] -and $node.Left.Extent.Text -eq '$ExtractAction' }, $true)
+        $extract = & ([scriptblock]::Create($assignment.Right.Extent.Text))
+        $bin = Join-Path $f.CaseRoot 'fake-bin'
+        New-Item -ItemType Directory -Path $bin -Force | Out-Null
+        $log = Join-Path $bin 'tar.log'
+        [IO.File]::WriteAllText((Join-Path $bin 'tar.exe'), "#!/bin/sh`nprintf '%s\n' `"`$*`" >> '$log'`n")
+        chmod +x (Join-Path $bin 'tar.exe')
+        $oldPath = $env:PATH
+        try {
+            $env:PATH = "$bin$([IO.Path]::PathSeparator)$oldPath"
+            $tarball = Join-Path $f.CaseRoot 'x.tar.gz'
+            [IO.File]::WriteAllText($tarball, 'tarball')
+            $tarTarget = Join-Path $f.CaseRoot 'tar-out'
+            & $extract $tarball $tarTarget
+            @(Get-Content -LiteralPath $log) | Should -Be @("-xzf $tarball -C $tarTarget")
+            $payload = Join-Path $f.CaseRoot 'payload.txt'
+            [IO.File]::WriteAllText($payload, 'zipped')
+            $zip = Join-Path $f.CaseRoot 'x.zip'
+            Compress-Archive -LiteralPath $payload -DestinationPath $zip
+            $zipTarget = Join-Path $f.CaseRoot 'zip-out'
+            & $extract $zip $zipTarget
+            Get-FileText (Join-Path $zipTarget 'payload.txt') | Should -BeExactly 'zipped'
+            @(Get-Content -LiteralPath $log).Count | Should -Be 1
+        } finally { $env:PATH = $oldPath }
+    }
+
+    It 'P13 keeps the data roots on uninstall' {
+        Invoke-Install $f
+        Invoke-Install $f -Uninstall
+        Test-Path -LiteralPath $f.Destination | Should -BeFalse
+        foreach ($root in @($f.PyRoot, $f.HfRoot, $f.NltkRoot)) { Test-Path -LiteralPath $root | Should -BeTrue }
+    }
+
+    It 'P13 refuses to uninstall a destination equal to or containing <Root>' -ForEach @(
+        @{ Root = 'PyRoot' }
+        @{ Root = 'HfRoot' }
+        @{ Root = 'NltkRoot' }
+    ) {
+        Invoke-Install $f
+        $outer = Join-Path $f.CaseRoot 'outer'
+        foreach ($destination in @((Join-Path $outer 'data'), $outer)) {
+            $f.Params[$Root] = Join-Path $outer 'data'
+            $f.Params.DestinationRoot = $destination
+            New-Item -ItemType Directory -Path $destination -Force | Out-Null
+            Copy-Item -LiteralPath (Join-Path $f.Destination 'install-manifest.json') -Destination $destination
+            $f.State.Events.Clear()
+            { Invoke-Install $f -Uninstall } | Should -Throw '*Unsafe uninstall destination*'
+            @($f.State.Events | Where-Object { $_ -like 'stop:*' -or $_ -like 'remove:*' }).Count | Should -Be 0
+        }
+    }
+
+    It 'P14 asserts the model keys from the configuration' {
+        Invoke-Install $f
+        $expected = @(@($f.Config.Models.Keys) + @($f.Config.Services.Keys) | Sort-Object)
+        $expected.Count | Should -Be 5
+        @((Get-Yaml $f).models.Keys | Sort-Object) | Should -Be $expected
+    }
+
+    It 'P15 puts Python and the files back when the minicheck check fails after a Python change' {
+        Assert-InitialInstall $f
+        $before = Get-Manifest $f
+        $config = Get-Bytes64 (Join-Path $f.Destination 'config.yaml')
+        $xml = Get-Bytes64 (Join-Path $f.Destination 'wms-llama-swap.xml')
+        Set-NewPythonPin $f
+        $f.State.ServiceCheckFailures['minicheck'] = 1
+        { Invoke-Install $f } | Should -Throw '*service check minicheck failed*'
+        Get-Bytes64 (Join-Path $f.Destination 'config.yaml') | Should -BeExactly $config
+        Get-Bytes64 (Join-Path $f.Destination 'wms-llama-swap.xml') | Should -BeExactly $xml
+        Get-PythonHash (Join-Path $f.Destination 'bin/python/current') | Should -BeExactly $before.PythonHash
+        $after = @(Get-EventsAfterLastStop $f)
+        foreach ($event in @('start:wms-llama-swap', 'embed', 'servicecheck:gliner', 'servicecheck:minicheck')) { @($after | Where-Object { $_ -eq $event }).Count | Should -Be 1 }
+        $m = Get-Manifest $f
+        $m.State | Should -BeExactly 'partial'
+        $m.PythonHash | Should -BeExactly $before.PythonHash
+        $m.ServicesHash | Should -BeExactly $before.ServicesHash
+        $m.Envs.gliner | Should -BeExactly $before.Envs.gliner
+        $m.Envs.minicheck | Should -BeExactly $before.Envs.minicheck
+    }
+
+    It 'P15 says the restored install did not serve when its checks also fail' {
+        Assert-InitialInstall $f
+        Set-NewPythonPin $f
+        $f.State.ServiceCheckFailures['minicheck'] = 2
+        { Invoke-Install $f } | Should -Throw '*The restored install did not serve:*service check minicheck failed*'
+    }
+
+    It 'P16 restores a slice 3 install with embed only and restages Python on a passing rerun' {
+        Assert-InitialInstall $f
+        $liveYaml = Join-Path $f.Destination 'config.yaml'
+        $liveXml = Join-Path $f.Destination 'wms-llama-swap.xml'
+        [IO.File]::WriteAllText($liveYaml, 'three-model-config')
+        [IO.File]::WriteAllText($liveXml, 'three-model-xml')
+        $m = Get-Manifest $f
+        foreach ($name in @('PythonHash', 'PythonVersion', 'StagedPythonHash', 'ServicesHash', 'Envs')) { $m.PSObject.Properties.Remove($name) }
+        $m.Pins.PSObject.Properties.Remove('Python')
+        $m.ConfigHash = (Get-FileHash -LiteralPath $liveYaml -Algorithm SHA256).Hash.ToLowerInvariant()
+        $m.XmlHash = (Get-FileHash -LiteralPath $liveXml -Algorithm SHA256).Hash.ToLowerInvariant()
+        Save-TestManifest $f $m
+        $f.State.ServiceCheckFailures['gliner'] = 1
+        { Invoke-Install $f } | Should -Throw '*service check gliner failed*'
+        Get-FileText $liveYaml | Should -BeExactly 'three-model-config'
+        Get-FileText $liveXml | Should -BeExactly 'three-model-xml'
+        $after = @(Get-EventsAfterLastStop $f)
+        @($after | Where-Object { $_ -eq 'embed' }).Count | Should -Be 1
+        @($after | Where-Object { $_ -like 'servicecheck:*' }).Count | Should -Be 0
+        Test-Path -LiteralPath (Join-Path $f.Destination 'bin/python') | Should -BeTrue
+        (Get-Manifest $f).State | Should -BeExactly 'partial'
+        $f.State.Events.Clear()
+        Invoke-Install $f
+        $f.State.Events | Should -Contain 'pyversion:staging'
+        (Get-Manifest $f).State | Should -BeExactly 'complete'
+        @(Get-ChildItem -LiteralPath (Join-Path $f.Destination 'bin/python') -Directory | Select-Object -ExpandProperty Name) | Should -Be @('current')
+    }
+
+    It 'P17 does not stop or restore after a failed first install, and a rerun completes' {
+        $f.State.ServiceCheckFailures['gliner'] = 1
+        { Invoke-Install $f } | Should -Throw '*service check gliner failed*'
+        Get-EventCount $f 'stop:*' | Should -Be 0
+        Get-EventCount $f 'embed' | Should -Be 1
+        (Get-Manifest $f).State | Should -BeExactly 'partial'
+        Invoke-Install $f
+        (Get-Manifest $f).State | Should -BeExactly 'complete'
+    }
+
+    It 'P18 deletes a leftover .partial and a final folder without .complete, and marks .complete before the rename' {
+        Assert-InitialInstall $f
+        $gliner = "gliner-$(Get-EnvKey $f 'gliner')"
+        $minicheck = "minicheck-$(Get-EnvKey $f 'minicheck')"
+        $hash = (Get-Manifest $f).ServicesHash
+        Move-Item -LiteralPath (Join-Path $f.PyRoot $gliner) -Destination (Join-Path $f.PyRoot "$gliner.partial")
+        [IO.File]::WriteAllText((Join-Path $f.PyRoot "$gliner.partial/stale.txt"), 'stale')
+        Remove-Item -Force -LiteralPath (Join-Path $f.PyRoot "$minicheck/.complete")
+        [IO.File]::WriteAllText((Join-Path $f.PyRoot "$minicheck/stale.txt"), 'stale')
+        $servicesRoot = Join-Path $f.Destination 'services'
+        Move-Item -LiteralPath (Join-Path $servicesRoot $hash) -Destination (Join-Path $servicesRoot "$hash.partial")
+        [IO.File]::WriteAllText((Join-Path $servicesRoot "$hash.partial/stale.txt"), 'stale')
+        Invoke-Install $f
+        foreach ($folder in @((Join-Path $f.PyRoot $gliner), (Join-Path $f.PyRoot $minicheck), (Join-Path $servicesRoot $hash))) {
+            Test-Path -LiteralPath (Join-Path $folder '.complete') | Should -BeTrue
+            Test-Path -LiteralPath (Join-Path $folder 'stale.txt') | Should -BeFalse
+            Test-Path -LiteralPath "$folder.partial" | Should -BeFalse
+        }
+        foreach ($key in @("$gliner.partial>$gliner", "$minicheck.partial>$minicheck", "$hash.partial>$hash")) { $f.State.Events | Should -Contain "complete-before-rename:$key" }
+    }
+
+    It 'P19 removes only unused environment and services folders with the installer''s names' {
+        foreach ($name in @('notes', 'gliner-old', 'gliner-0123456789ab', 'minicheck-0123456789ab.partial')) { New-Item -ItemType Directory -Path (Join-Path $f.PyRoot $name) -Force | Out-Null }
+        foreach ($name in @('keep-me', '0123456789ab')) { New-Item -ItemType Directory -Path (Join-Path $f.Destination "services/$name") -Force | Out-Null }
+        Invoke-Install $f
+        Test-Path -LiteralPath (Join-Path $f.PyRoot 'notes') | Should -BeTrue
+        Test-Path -LiteralPath (Join-Path $f.PyRoot 'gliner-old') | Should -BeTrue
+        Test-Path -LiteralPath (Join-Path $f.PyRoot 'gliner-0123456789ab') | Should -BeFalse
+        Test-Path -LiteralPath (Join-Path $f.PyRoot 'minicheck-0123456789ab.partial') | Should -BeFalse
+        Test-Path -LiteralPath (Join-Path $f.Destination 'services/keep-me') | Should -BeTrue
+        Test-Path -LiteralPath (Join-Path $f.Destination 'services/0123456789ab') | Should -BeFalse
+    }
+
+    It 'P20 sets the destination''s permissions on each data root' {
+        Invoke-Install $f
+        foreach ($root in @($f.Destination, $f.PyRoot, $f.HfRoot, $f.NltkRoot)) { $f.State.RulesByPath[$root] | Should -Be $rules }
+    }
+
+    It 'P21 checks <Name> through the real service check' -ForEach @(
+        @{ Name = 'a gliner answer with entities'; Service = 'gliner'; Responses = @(@{ Status = 200; Body = '{"entities":[{"start":0,"end":5,"text":"Alice","label":"person","score":0.9}]}' }); Throws = $null; Waits = @() }
+        @{ Name = 'a supported minicheck pair'; Service = 'minicheck'; Responses = @(@{ Status = 200; Body = '{"results":[{"label":1,"support_prob":0.93}]}' }); Throws = $null; Waits = @() }
+        @{ Name = 'a minicheck label 0'; Service = 'minicheck'; Responses = @(@{ Status = 200; Body = '{"results":[{"label":0,"support_prob":0.1}]}' }); Throws = '*minicheck*label*'; Waits = @() }
+        @{ Name = 'a gliner answer with no entities'; Service = 'gliner'; Responses = @(@{ Status = 200; Body = '{"entities":[]}' }); Throws = '*gliner*entit*'; Waits = @() }
+        @{ Name = 'two 429 answers before a 200'; Service = 'gliner'; Responses = @(@{ Status = 429; Body = '{}'; RetryAfter = 1 }, @{ Status = 429; Body = '{}'; RetryAfter = 1 }, @{ Status = 200; Body = '{"entities":[{"start":0,"end":5,"text":"Alice","label":"person","score":0.9}]}' }); Throws = $null; Waits = @(1, 1) }
+        @{ Name = 'a long Retry-After capped at 30'; Service = 'gliner'; Responses = @(@{ Status = 429; Body = '{}'; RetryAfter = 90 }, @{ Status = 200; Body = '{"entities":[{"start":0,"end":5,"text":"Alice","label":"person","score":0.9}]}' }); Throws = $null; Waits = @(30) }
+        @{ Name = 'four 503 answers'; Service = 'minicheck'; Responses = @(@{ Status = 503; Body = 'busy' }, @{ Status = 503; Body = 'busy' }, @{ Status = 503; Body = 'busy' }, @{ Status = 503; Body = 'busy' }); Throws = '*503*busy*'; Waits = @(5, 5, 5) }
+        @{ Name = 'a 502 before a 200'; Service = 'minicheck'; Responses = @(@{ Status = 502; Body = 'bad gateway' }, @{ Status = 200; Body = '{"results":[{"label":1,"support_prob":0.93}]}' }); Throws = $null; Waits = @() }
+        @{ Name = 'a 500 at once'; Service = 'gliner'; Responses = @(@{ Status = 500; Body = 'boom' }); Throws = '*500*boom*'; Waits = @() }
+    ) {
+        . ([scriptblock]::Create((Get-InstallerFunction 'Invoke-ServiceCheck')))
+        $stub = Start-StubServer $Responses
+        $waits = [Collections.Generic.List[int]]::new()
+        try {
+            $check = { Invoke-ServiceCheck -Name $Service -BaseUrl $stub.BaseUrl -TimeoutSeconds 30 -Wait { param($seconds) $waits.Add($seconds) } }
+            if ($Throws) { $check | Should -Throw $Throws } else { & $check }
+        } finally { Stop-StubServer $stub }
+        @($waits) | Should -Be $Waits
+        $requests = @($stub.Requests.ToArray())
+        $requests.Count | Should -Be $Responses.Count
+        $body = $requests[0].Body | ConvertFrom-Json
+        if ($Service -eq 'gliner') {
+            $requests[0].Path | Should -BeExactly '/upstream/gliner/predict'
+            $body.text | Should -Not -BeNullOrEmpty
+            @($body.labels).Count | Should -BeGreaterThan 0
+        } else {
+            $requests[0].Path | Should -BeExactly '/upstream/minicheck/score'
+            @($body.claims) | Should -Be @('The backup finished in 14 minutes.')
+            @($body.docs).Count | Should -Be 1
+        }
+    }
+
+    It 'P22 gives a CRLF lock the same key as its LF text' {
+        Invoke-Install $f
+        $before = (Get-Manifest $f).Envs.gliner
+        $lock = Join-Path $f.CaseRoot 'requirements/gliner.txt'
+        [IO.File]::WriteAllText($lock, (Get-FileText $lock).Replace("`n", "`r`n"))
+        $f.State.Events.Clear()
+        @(Invoke-Install $f) | Should -Be @('No changes required.')
+        (Get-Manifest $f).Envs.gliner | Should -BeExactly $before
+        Get-EventCount $f 'pip:*' | Should -Be 0
+    }
+
+    It 'P23 repairs bin\python from <Name> with <Stops> stop and <Starts> start' -ForEach @(
+        @{ Name = 'an empty folder'; Folders = @(); Stops = 0; Starts = 0; Remains = @('current') }
+        @{ Name = 'a matching current'; Folders = @('current=python-3.12.16'); Stops = 0; Starts = 0; Remains = @('current') }
+        @{ Name = 'current and previous'; Folders = @('current=python-3.12.16', 'previous=python-3.12.15'); Stops = 1; Starts = 1; Remains = @('current') }
+        @{ Name = 'a new current and a matching previous'; Folders = @('current=python-3.12.17', 'previous=python-3.12.16'); Stops = 1; Starts = 1; Remains = @('current') }
+        @{ Name = 'previous only'; Folders = @('previous=python-3.12.16'); Stops = 1; Starts = 1; Remains = @('current') }
+        @{ Name = 'previous and staging'; Folders = @('previous=python-3.12.16', 'staging=python-3.12.17'); Stops = 1; Starts = 1; Remains = @('current') }
+        @{ Name = 'current and an old failed folder'; Folders = @('current=python-3.12.16', 'failed-20261201T000000=python-3.12.17'); Stops = 1; Starts = 1; Remains = @('current') }
+        @{ Name = 'current and staging'; Folders = @('current=python-3.12.16', 'staging=python-3.12.17'); Stops = 1; Starts = 1; Remains = @('current') }
+    ) {
+        Assert-InitialInstall $f
+        $hash = (Get-Manifest $f).PythonHash
+        Remove-Item -LiteralPath (Join-Path $f.Destination 'bin/python') -Recurse -Force
+        New-Item -ItemType Directory -Path (Join-Path $f.Destination 'bin/python') -Force | Out-Null
+        foreach ($folder in $Folders) { $name, $content = $folder -split '=', 2; Set-PythonFolder $f $name $content }
+        $null = Invoke-Install $f
+        $repair = @(Get-RepairEvents $f)
+        @($repair | Where-Object { $_ -eq 'stop:wms-llama-swap' }).Count | Should -Be $Stops
+        @($repair | Where-Object { $_ -eq 'start:wms-llama-swap' }).Count | Should -Be $Starts
+        if ($Stops) { @($repair | Where-Object { $_ -eq 'pyversion:current' }).Count | Should -Be 1 }
+        @(Get-ChildItem -LiteralPath (Join-Path $f.Destination 'bin/python') -Directory | Select-Object -ExpandProperty Name) | Should -Be $Remains
+        Get-PythonHash (Join-Path $f.Destination 'bin/python/current') | Should -BeExactly $hash
+        (Get-Manifest $f).State | Should -BeExactly 'complete'
+    }
+
+    It 'P23 deletes every Python folder once when the manifest has no PythonHash' {
+        Assert-InitialInstall $f
+        $m = Get-Manifest $f
+        $m.PSObject.Properties.Remove('PythonHash')
+        Save-TestManifest $f $m
+        Set-PythonFolder $f 'previous' 'python-3.12.15'
+        $null = Invoke-Install $f
+        Get-EventCount $f 'stop:wms-llama-swap' | Should -Be 1
+        Get-EventCount $f 'start:wms-llama-swap' | Should -Be 1
+        $f.State.Events | Should -Contain 'pyversion:staging'
+        @(Get-ChildItem -LiteralPath (Join-Path $f.Destination 'bin/python') -Directory | Select-Object -ExpandProperty Name) | Should -Be @('current')
+        (Get-Manifest $f).State | Should -BeExactly 'complete'
+    }
+
+    It 'P23 throws when no Python folder matches the manifest, after one stop and no start' {
+        Assert-InitialInstall $f
+        Remove-Item -LiteralPath (Join-Path $f.Destination 'bin/python') -Recurse -Force
+        Set-PythonFolder $f 'staging' 'python-3.12.17'
+        $staged = Get-PythonHash (Join-Path $f.Destination 'bin/python/staging')
+        { Invoke-Install $f } | Should -Throw "No folder matches manifest Python 3.12.16: staging:$staged"
+        Get-EventCount $f 'stop:wms-llama-swap' | Should -Be 1
+        Get-EventCount $f 'start:wms-llama-swap' | Should -Be 0
+    }
+
+    It 'P23 repairs llama.cpp and Python together with one stop and one start' {
+        Assert-InitialInstall $f
+        $null = Set-RecoveryFolders $f 'previous-only'
+        Remove-Item -LiteralPath (Join-Path $f.Destination 'bin/python') -Recurse -Force
+        Set-PythonFolder $f 'previous' 'python-3.12.16'
+        $null = Invoke-Install $f
+        $repair = @(Get-RepairEvents $f)
+        @($repair | Where-Object { $_ -eq 'stop:wms-llama-swap' }).Count | Should -Be 1
+        @($repair | Where-Object { $_ -eq 'start:wms-llama-swap' }).Count | Should -Be 1
+        @($repair | Where-Object { $_ -eq 'embed' }).Count | Should -Be 1
+        @($repair | Where-Object { $_ -eq 'pyversion:current' }).Count | Should -Be 1
+        (Get-Manifest $f).State | Should -BeExactly 'complete'
+    }
+
+    It 'P24 never overwrites .previous files with the live files while the manifest is partial' {
+        Assert-InitialInstall $f
+        $m = Get-Manifest $f
+        $m.State = 'partial'
+        Save-TestManifest $f $m
+        [IO.File]::WriteAllText((Join-Path $f.Destination 'config.yaml.previous'), 'previous-config')
+        [IO.File]::WriteAllText((Join-Path $f.Destination 'wms-llama-swap.xml.previous'), 'previous-xml')
+        Set-NewPythonPin $f
+        $f.State.FailPip = $true
+        { Invoke-Install $f } | Should -Throw '*pip failed*'
+        Get-FileText (Join-Path $f.Destination 'config.yaml.previous') | Should -BeExactly 'previous-config'
+        Get-FileText (Join-Path $f.Destination 'wms-llama-swap.xml.previous') | Should -BeExactly 'previous-xml'
+        $f.State.FailPip = $false
+        $f.State.PreviousAtStop.Clear()
+        Invoke-Install $f
+        (Get-Manifest $f).State | Should -BeExactly 'complete'
+        $f.State.PreviousAtStop.Count | Should -BeGreaterThan 0
+        foreach ($text in $f.State.PreviousAtStop) { $text | Should -BeExactly 'previous-config' }
+    }
+
+    It 'P25 repairs a crash after the swap with one stop, one start and each check once' {
+        Assert-InitialInstall $f
+        $before = Get-Manifest $f
+        $config = Get-Bytes64 (Join-Path $f.Destination 'config.yaml')
+        foreach ($tool in @('llama.cpp', 'python')) { Copy-Item -LiteralPath (Join-Path $f.Destination "bin/$tool/current") -Destination (Join-Path $f.Destination "bin/$tool/previous") -Recurse }
+        [IO.File]::WriteAllText((Join-Path $f.Destination 'bin/llama.cpp/current/llama-server.exe'), 'llama-b12452')
+        [IO.File]::WriteAllText((Join-Path $f.Destination 'bin/python/current/python.exe'), 'python-3.12.17')
+        foreach ($file in @('config.yaml', 'wms-llama-swap.xml')) { Copy-Item -LiteralPath (Join-Path $f.Destination $file) -Destination (Join-Path $f.Destination "$file.previous") }
+        [IO.File]::WriteAllText((Join-Path $f.Destination 'config.yaml'), 'new-config')
+        [IO.File]::WriteAllText((Join-Path $f.Destination 'wms-llama-swap.xml'), 'new-xml')
+        $m = Get-Manifest $f
+        $m.State = 'partial'
+        Save-TestManifest $f $m
+        $null = Invoke-Install $f
+        $repair = @(Get-RepairEvents $f)
+        foreach ($event in @('stop:wms-llama-swap', 'start:wms-llama-swap', 'embed', 'pyversion:current', 'servicecheck:gliner', 'servicecheck:minicheck')) { @($repair | Where-Object { $_ -eq $event }).Count | Should -Be 1 }
+        @($repair | Where-Object { $_ -like 'version:*' }).Count | Should -Be 1
+        Get-PythonHash (Join-Path $f.Destination 'bin/python/current') | Should -BeExactly $before.PythonHash
+        Get-FileText (Join-Path $f.Destination 'bin/llama.cpp/current/llama-server.exe') | Should -BeExactly 'llama-b12451'
+        Get-Bytes64 (Join-Path $f.Destination 'config.yaml') | Should -BeExactly $config
+        (Get-Manifest $f).State | Should -BeExactly 'complete'
+    }
+
+    It 'P26 puts previous back when the staging rename fails, and checks the restored install' {
+        Assert-InitialInstall $f
+        $before = Get-Manifest $f
+        $config = Get-Bytes64 (Join-Path $f.Destination 'config.yaml')
+        Set-NewPythonPin $f
+        $f.State.RenameFailures['staging>current'] = 5
+        { Invoke-Install $f } | Should -Throw '*staging*current*'
+        Get-PythonHash (Join-Path $f.Destination 'bin/python/current') | Should -BeExactly $before.PythonHash
+        $f.State.Events | Should -Contain 'rename:previous>current'
+        Get-Bytes64 (Join-Path $f.Destination 'config.yaml') | Should -BeExactly $config
+        $after = @(Get-EventsAfterLastStop $f)
+        foreach ($event in @('start:wms-llama-swap', 'embed', 'servicecheck:gliner', 'servicecheck:minicheck')) { $after | Should -Contain $event }
+    }
+
+    It 'P26 finds current in place when the first rename fails' {
+        Assert-InitialInstall $f
+        $before = Get-Manifest $f
+        Set-NewPythonPin $f
+        $f.State.RenameFailures['current>previous'] = 5
+        { Invoke-Install $f } | Should -Throw '*current*previous*'
+        Get-PythonHash (Join-Path $f.Destination 'bin/python/current') | Should -BeExactly $before.PythonHash
+        $f.State.Events | Should -Not -Contain 'rename:previous>current'
+        $after = @(Get-EventsAfterLastStop $f)
+        foreach ($event in @('start:wms-llama-swap', 'embed', 'servicecheck:gliner', 'servicecheck:minicheck')) { $after | Should -Contain $event }
     }
 }

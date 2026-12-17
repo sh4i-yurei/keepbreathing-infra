@@ -1,6 +1,6 @@
 # Workstation model service
 
-`install.ps1` installs llama-swap as the `wms-llama-swap` WinSW service. It serves the `embed`, `rerank`, and `gen` roles only on `127.0.0.1:8410`. The pinned downloads, model hashes, and role settings are in `config.psd1`.
+`install.ps1` installs llama-swap as the `wms-llama-swap` WinSW service. It serves the `embed`, `rerank`, and `gen` roles and the `gliner` and `minicheck` Python services only on `127.0.0.1:8410`. The pinned downloads, model hashes, and role settings are in `config.psd1`.
 
 Run from an elevated PowerShell 7 session on the workstation:
 
@@ -12,7 +12,40 @@ The installer verifies every pinned file before changing the live service. It le
 
 After a failed pin change, the manifest remains `partial`; the next run retries the requested pin change. A failed first install has no recorded served build, so its unverified folders are discarded after stopping the service and the new build is staged and checked again.
 
-The default program destination is `C:\ProgramData\keepbreathing\model-service`; model files and downloads are under `D:\model-service\models` and `D:\model-service\dl`. Use `-DestinationRoot`, `-ModelRoot`, and `-CacheRoot` to override them. `./install.ps1 -Uninstall` removes only the service and program destination, retaining the models and cache.
+The default program destination is `C:\ProgramData\keepbreathing\model-service`; model files and downloads are under `D:\model-service\models` and `D:\model-service\dl`. Use `-DestinationRoot`, `-ModelRoot`, and `-CacheRoot` to override them. `./install.ps1 -Uninstall` removes only the service and program destination, retaining the models, the cache, and the Python services' folders described below.
+
+## Python services
+
+Two Python services run behind the same llama-swap as the llama.cpp roles. `gliner` finds named entities in a text, and `minicheck` checks whether a document supports a claim. llama-swap starts each one on its first request and stops it after ten idle minutes, as it does the other roles. Callers reach them through llama-swap's `/upstream/<name>/` prefix, which passes the request on with the prefix removed.
+
+GLiNER takes a text, 1 to 25 distinct labels, and an optional threshold between 0 and 1 that defaults to 0.5:
+
+```bash
+curl -s https://wsopticon1.tail4cf2f3.ts.net/upstream/gliner/predict \
+  -H 'Content-Type: application/json' \
+  -d '{"text": "Ada Lovelace worked with Charles Babbage in London.", "labels": ["person", "city"], "threshold": 0.5}'
+```
+
+It answers with `{"entities": [...]}`, where each entity has `start`, `end`, `text`, `label` and `score`, in the order GLiNER found them.
+
+MiniCheck takes two lists of the same length, 1 to 16 documents and the claims to check against them, and scores each pair in order:
+
+```bash
+curl -s https://wsopticon1.tail4cf2f3.ts.net/upstream/minicheck/score \
+  -H 'Content-Type: application/json' \
+  -d '{"docs": ["The meeting moved from Tuesday to Thursday."], "claims": ["The meeting is on Thursday."]}'
+```
+
+It answers with `{"results": [{"label": 1, "support_prob": ...}]}`, one result per pair. A label of 1 means the document supports the claim. MiniCheck splits a long document into chunks itself, so documents have no length limit.
+
+A malformed request gets 400 with the field named. Two other answers need handling by the caller:
+
+- **422 from GLiNER** means the text is longer than the model reads. The model reads at most 384 words and silently drops the rest, so the service refuses a longer text instead of returning entities from only its start. The answer is `{"error": ..., "words": <n>, "limit": <max>}`; split the text and send the parts.
+- **503 with `Retry-After: 5`** from either service means the card ran out of memory during the call. Wait the given seconds and send the request again, as for llama-swap's 429 when the card is full.
+
+The installer puts a pinned Python 3.12 at `bin\python\current\python.exe` under the program destination. Each service has its own locked package environment under `D:\model-service\py` (`-PyRoot`). The folder is named after the service and a hash of its lock file and the Python build, so a changed lock or a new Python is built in a new folder beside the old one, and the old one is removed only after the new one has served. The model files are under `D:\model-service\hf` (`-HfRoot`) in the Hugging Face cache layout, and NLTK's tokenizer data is under `D:\model-service\nltk` (`-NltkRoot`). The services load only these pinned files and never reach the network while they run. Every installer run checks the hash of each pinned file again, about 5 GB in all, which takes from a few seconds to a minute.
+
+The Python services need the same NVIDIA setting as llama.cpp, for the same reason. Under Manage 3D settings, Program Settings, the program `C:\ProgramData\keepbreathing\model-service\bin\python\current\python.exe` has CUDA - Sysmem Fallback Policy set to Prefer No Sysmem Fallback. The path stays the same when the Python pin changes, because the setting is kept per path. It has not been shown that the setting survives a pin change that replaces that file, so after every Python pin change, apply the setting to that program again.
 
 ## Publishing on the tailnet
 

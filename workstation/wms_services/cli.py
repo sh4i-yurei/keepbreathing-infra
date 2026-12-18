@@ -64,6 +64,7 @@ def _prepare_process(args):
     os.environ["TRANSFORMERS_OFFLINE"] = "1"
     os.environ["HF_HUB_DISABLE_TELEMETRY"] = "1"
     os.environ["NLTK_DATA"] = args.nltk_data
+    os.environ["USE_HUB_KERNELS"] = "0"
     site.addsitedir(args.packages)
 
 

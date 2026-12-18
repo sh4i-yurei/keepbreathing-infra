@@ -19,7 +19,9 @@ from workstation.wms_services import cli
 
 ROOT = Path(__file__).resolve().parents[2]
 MAIN = ROOT / "workstation" / "wms_services" / "__main__.py"
-VARIABLES = ("HF_HOME", "HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE", "HF_HUB_DISABLE_TELEMETRY", "NLTK_DATA")
+VARIABLES = (
+    "HF_HOME", "HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE", "HF_HUB_DISABLE_TELEMETRY", "NLTK_DATA", "USE_HUB_KERNELS",
+)
 
 
 def parameter(device):
@@ -174,6 +176,20 @@ def test_environment_and_packages_are_ready_before_the_first_import(folders, mod
     assert str(folders["packages"]) in modules.path_at_first_import
 
 
+# Slice 05 H1: transformers fetches compiled kernels from the Hub for a model on
+# the card unless USE_HUB_KERNELS is false, and it treats an unset variable as
+# YES. So the entry point sets 0 whether or not the variable is already there.
+
+
+@pytest.mark.parametrize("preset", ["YES", None], ids=["preset-yes", "unset"])
+@pytest.mark.parametrize("service", ["gliner", "minicheck"])
+def test_hub_kernels_are_off_before_the_first_import(folders, modules, monkeypatch, service, preset):
+    if preset is not None:
+        monkeypatch.setenv("USE_HUB_KERNELS", preset)
+    assert cli.main(arguments(folders, service), import_module=modules.import_module, start=Starts()) == 0
+    assert modules.environ_at_first_import.get("USE_HUB_KERNELS") == "0"
+
+
 def test_packages_are_added_as_a_site_folder(folders, modules, tmp_path):
     extra = tmp_path / "from-pth"
     extra.mkdir()
@@ -262,6 +278,8 @@ def test_check_prints_versions_and_loads_nothing(folders, modules, capsys):
     assert modules.loaded == []
     assert starts.calls == []
     assert modules.environ_at_first_import["HF_HUB_OFFLINE"] == "1"
+    # Slice 05 H2: --check imports the libraries with hub kernels already off.
+    assert modules.environ_at_first_import.get("USE_HUB_KERNELS") == "0"
 
 
 def test_check_for_minicheck_loads_nothing_even_with_a_port(folders, modules, capsys):
@@ -272,6 +290,7 @@ def test_check_for_minicheck_loads_nothing_even_with_a_port(folders, modules, ca
     assert "minicheck.minicheck" in modules.imported
     assert modules.loaded == []
     assert starts.calls == []
+    assert modules.environ_at_first_import.get("USE_HUB_KERNELS") == "0"
 
 
 @pytest.mark.parametrize("service,library", [("gliner", "gliner"), ("minicheck", "nltk"), ("minicheck", "minicheck.minicheck")])

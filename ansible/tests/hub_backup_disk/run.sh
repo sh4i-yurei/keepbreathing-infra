@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+source tests/lib/unmount.sh
 
 # This runs as root on a disposable CI runner. Each image is a separate 512 MB disk.
 work=$(mktemp -d)
@@ -8,7 +9,7 @@ mounts=()
 cleanup() {
   local point device
   for point in "${mounts[@]}"; do
-    mountpoint -q "$point" && umount "$point"
+    if mountpoint -q "$point"; then unmount_wait "$point" || true; fi
     python3 - "$point" <<'PY'
 import pathlib
 import sys
@@ -99,7 +100,7 @@ play setup "$fresh" "$point" >"$work/second.log" 2>&1 || { tail -30 "$work/secon
 grep -Eq 'localhost[[:space:]]+:.*changed=0' "$work/second.log" || fail 'second play recap must report changed=0'
 echo 'PASS second run changed=0 and verify'
 
-umount "$point"
+unmount_wait "$point"
 check_failure unmounted "$fresh" "$point" "Nothing is mounted at $point."
 play setup "$fresh" "$point" >"$work/remount.log" 2>&1 || { tail -30 "$work/remount.log"; fail 'setup must remount the disk'; }
 python3 - "$point" <<'PY'
@@ -135,7 +136,7 @@ play setup "$source_device" "$source_point" >"$work/wrong-source-setup.log" 2>&1
 disk other-source
 other_source=$disk_result
 mkfs.xfs -f "$other_source" >"$work/other-source-mkfs.log"
-umount "$source_point"
+unmount_wait "$source_point"
 mount "$other_source" "$source_point"
 check_failure wrong-source "$source_device" "$source_point" "$source_point has $other_source mounted, not the backup disk $source_device."
 
@@ -143,7 +144,7 @@ disk wrong-fstype
 type_device=$disk_result
 type_point=$work/wrong-fstype
 play setup "$type_device" "$type_point" >"$work/wrong-fstype-setup.log" 2>&1 || { tail -30 "$work/wrong-fstype-setup.log"; fail 'wrong-fstype setup must pass'; }
-umount "$type_point"
+unmount_wait "$type_point"
 mkfs.ext4 -F "$type_device" >"$work/wrong-fstype-mkfs.log" 2>&1
 mount "$type_device" "$type_point"
 check_failure wrong-fstype "$type_device" "$type_point" "$type_point is mounted as ext4, not xfs."
@@ -175,7 +176,7 @@ xfs=$disk_result
 mkfs.xfs -f "$xfs" >"$work/mkfs-xfs.log"
 mount "$xfs" "$work/existing-xfs"
 printf 'original XFS contents\n' >"$work/existing-xfs/proof"
-umount "$work/existing-xfs"
+unmount_wait "$work/existing-xfs"
 play setup "$xfs" "$work/existing-xfs" >"$work/existing-xfs.log" 2>&1 || { tail -30 "$work/existing-xfs.log"; fail 'existing XFS setup must pass'; }
 [[ $(cat "$work/existing-xfs/proof") == 'original XFS contents' ]] || fail 'existing XFS file must survive unchanged'
 echo 'PASS existing XFS file preserved'
@@ -185,7 +186,7 @@ ext4=$disk_result
 mkfs.ext4 -F "$ext4" >"$work/mkfs-ext4.log" 2>&1
 mount "$ext4" "$work/existing-ext4"
 printf 'original ext4 contents\n' >"$work/existing-ext4/proof"
-umount "$work/existing-ext4"
+unmount_wait "$work/existing-ext4"
 if play setup "$ext4" "$work/existing-ext4" >"$work/existing-ext4.log" 2>&1; then fail 'existing ext4 must be rejected'; fi
 [[ $(blkid -o value -s TYPE "$ext4") == ext4 ]] || fail 'existing ext4 filesystem must survive'
 if mountpoint -q "$work/existing-ext4"; then fail 'existing ext4 must not be mounted'; fi

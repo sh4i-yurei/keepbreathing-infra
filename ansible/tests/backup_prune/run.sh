@@ -18,6 +18,7 @@ if [[ -e $writer ]]; then fail "$writer already exists"; fi
 
 source tests/lib/undo.sh
 source tests/lib/runner.sh
+source tests/lib/journal.sh
 work=$(mktemp -d)
 point=$work/backup
 textfile=$work/textfile
@@ -146,11 +147,6 @@ require_newer() {
   assert_record "${record%%-*}" "${record#*-}" "$time" 612000
 }
 declare -A times
-run_cursor() { journalctl --no-pager -n 1 --show-cursor -o cat | sed -n 's/^-- cursor: //p'; }
-run_output() {
-  journalctl --no-pager -o cat --after-cursor="$1" "_UID=$bp_uid" \
-    "_SYSTEMD_USER_UNIT=$2" SYSLOG_IDENTIFIER=podman >"$3"
-}
 undo_scratch() { rm -rf --one-file-system -- "$work"; }
 undo_writer() { rm -f -- "$writer"; }
 undo_mount() { if mountpoint -q "$point"; then umount "$point"; fi; }
@@ -373,17 +369,17 @@ printf 'PASS changed keep count rehearsal shows diff without writing units\n'
 aws list-object-versions --bucket b2prune-locked --prefix restic/ >"$work/versions-before.json"
 read_records
 wait_past_records
-cursor=$(run_cursor)
+cursor=$(journal_cursor)
 systemctl start backup-prune@testhost.service || fail 'prune system service must succeed'
 require_newer prune-testhost 'a successful prune must record a newer time'
 require_kept prune-testhost
-run_output "$cursor" backup-prune-run@testhost.service "$work/prune-output.log"
+journal_read "$cursor" "$bp_uid" "$work/prune-output.log"
 [[ $(grep -Fc 'remove 1 snapshots:' "$work/prune-output.log") == 2 ]] ||
-  fail 'prune must report removing one snapshot on each side'
+  { cat "$work/prune-output.log" >&2; fail 'prune must report removing one snapshot on each side'; }
 [[ $(grep -Fc '1 snapshots have been removed, running prune' "$work/prune-output.log") == 2 ]] ||
-  fail 'both repositories must run prune after forget'
+  { cat "$work/prune-output.log" >&2; fail 'both repositories must run prune after forget'; }
 [[ $(grep -c '^to delete:' "$work/prune-output.log") == 2 ]] ||
-  fail 'both prunes must report data to delete'
+  { cat "$work/prune-output.log" >&2; fail 'both prunes must report data to delete'; }
 snapshots
 assert_snapshot_ids 0 2 3
 for index in 0 2 3; do
@@ -427,15 +423,15 @@ printf 'PASS prune removes S1 on both sides and hides B2 objects\n'
 
 read_records
 wait_past_records
-cursor=$(run_cursor)
+cursor=$(journal_cursor)
 systemctl start backup-check@testhost.service || fail 'check system service must succeed'
 require_newer check-testhost 'a successful check must record a newer time'
 require_kept check-testhost
-run_output "$cursor" backup-check-run@testhost.service "$work/check-output.log"
+journal_read "$cursor" "$bp_uid" "$work/check-output.log"
 [[ $(grep -Fc 'no errors were found' "$work/check-output.log") == 2 ]] ||
-  fail 'check must report no errors on each side'
+  { cat "$work/check-output.log" >&2; fail 'check must report no errors on each side'; }
 [[ $(grep -Fc 'read all data' "$work/check-output.log") == 2 ]] ||
-  fail 'both checks must read all data'
+  { cat "$work/check-output.log" >&2; fail 'both checks must read all data'; }
 printf 'PASS check reads every repository without errors\n'
 
 read_records
@@ -464,16 +460,16 @@ as_bp podman pause "$lock_container" >"$work/pause.log"
 aws list-object-versions --bucket b2prune-locked --prefix restic/ >"$work/versions-before-lock.json"
 read_records
 wait_past_records
-cursor=$(run_cursor)
+cursor=$(journal_cursor)
 lock_start=$SECONDS
 if systemctl start backup-prune@testhost.service; then fail 'held lock must fail prune'; fi
 [[ $(read_time prune testhost) == "${times[prune-testhost]}" ]] || fail 'a failed prune must keep the recorded success'
 (( SECONDS - lock_start >= 5 )) || fail 'prune must wait at least five seconds for the lock'
-run_output "$cursor" backup-prune-run@testhost.service "$work/locked-output.log"
+journal_read "$cursor" "$bp_uid" "$work/locked-output.log"
 grep -Fq 'repository is already locked exclusively' "$work/locked-output.log" ||
-  fail 'held lock must appear in run unit output'
+  { cat "$work/locked-output.log" >&2; fail 'held lock must appear in run unit output'; }
 ! grep -Fq 'Applying Policy:' "$work/locked-output.log" ||
-  fail 'held hub lock must prevent B2 forget'
+  { cat "$work/locked-output.log" >&2; fail 'held hub lock must prevent B2 forget'; }
 aws list-object-versions --bucket b2prune-locked --prefix restic/ >"$work/versions-after-lock.json"
 cmp -s "$work/versions-before-lock.json" "$work/versions-after-lock.json" ||
   fail 'held hub lock changed B2 object versions'
@@ -495,14 +491,14 @@ grep -Fq 'wrong password or no key found' "$work/wrong-password-play.log" ||
 aws list-object-versions --bucket b2prune-locked --prefix restic/ >"$work/versions-before-wrong.json"
 read_records
 wait_past_records
-cursor=$(run_cursor)
+cursor=$(journal_cursor)
 if systemctl start backup-prune@testhost.service; then fail 'wrong password system service must fail'; fi
 [[ $(read_time prune testhost) == "${times[prune-testhost]}" ]] || fail 'a prune with a wrong password must keep the recorded success'
-run_output "$cursor" backup-prune-run@testhost.service "$work/wrong-password-output.log"
+journal_read "$cursor" "$bp_uid" "$work/wrong-password-output.log"
 grep -Fq 'wrong password or no key found' "$work/wrong-password-output.log" ||
-  fail 'wrong password must appear in run unit output'
+  { cat "$work/wrong-password-output.log" >&2; fail 'wrong password must appear in run unit output'; }
 ! grep -Fq 'Applying Policy:' "$work/wrong-password-output.log" ||
-  fail 'wrong hub password must prevent B2 forget'
+  { cat "$work/wrong-password-output.log" >&2; fail 'wrong hub password must prevent B2 forget'; }
 aws list-object-versions --bucket b2prune-locked --prefix restic/ >"$work/versions-after-wrong.json"
 cmp -s "$work/versions-before-wrong.json" "$work/versions-after-wrong.json" ||
   fail 'wrong hub password changed B2 object versions'

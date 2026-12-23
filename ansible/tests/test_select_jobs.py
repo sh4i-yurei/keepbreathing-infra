@@ -25,6 +25,7 @@ JOBS = {
     "engineserv-postgres",
     "hub-backup-disk",
     "hub-pull",
+    "lib-waits",
     "openbao",
     "openbao-backup",
     "openbao-client",
@@ -99,7 +100,9 @@ DIFF_111 = [
                 "backup-prune",
                 "break-glass-sheet",
                 "engineserv-postgres",
+                "hub-backup-disk",
                 "hub-pull",
+                "lib-waits",
                 "openbao",
                 "openbao-backup",
                 "openbao-client",
@@ -408,7 +411,7 @@ def test_main_selects_readers_of_both_rename_paths(tmp_path, monkeypatch, capsys
     monkeypatch.setenv("GITHUB_OUTPUT", str(output))
     main("push", "refs/heads/feature", repo)
     assert output.read_text().splitlines() == ["full=false"] + [
-        f"{job.replace('-', '_')}={'true' if job in {'b2-copy', 'backup-prune', 'baseline-container-account', 'break-glass-sheet', 'engineserv-postgres', 'hub-pull', 'openbao', 'openbao-backup', 'openbao-client', 'openbao-config', 'staging', 'ticket-band', 'vaultwarden-backup', 'web'} else 'false'}"
+        f"{job.replace('-', '_')}={'true' if job in {'b2-copy', 'backup-prune', 'baseline-container-account', 'break-glass-sheet', 'engineserv-postgres', 'hub-backup-disk', 'hub-pull', 'lib-waits', 'openbao', 'openbao-backup', 'openbao-client', 'openbao-config', 'staging', 'ticket-band', 'vaultwarden-backup', 'web'} else 'false'}"
         for job in sorted(JOBS)
     ] + ["model_service=false"]
     assert capsys.readouterr().out == output.read_text()

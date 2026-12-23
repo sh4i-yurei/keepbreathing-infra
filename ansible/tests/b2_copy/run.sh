@@ -14,6 +14,7 @@ if [[ -e $writer ]]; then fail "$writer already exists"; fi
 
 source tests/lib/undo.sh
 source tests/lib/runner.sh
+source tests/lib/containers.sh
 work=$(mktemp -d)
 point=$work/backup
 textfile=$work/textfile
@@ -109,7 +110,7 @@ undo_mount() { if mountpoint -q "$point"; then umount "$point"; fi; }
 undo_bstest() { runner_undo_account bstest; }
 undo_hosts() { cp -p -- "$work/hosts" /etc/hosts; }
 undo_weed() { if podman container exists "$weed_name"; then podman rm -f "$weed_name"; fi; }
-undo_listener() { if [[ -n \${listener:-} ]] && kill -0 "$listener" 2>/dev/null; then kill "$listener"; fi; }
+undo_listener() { if [[ -n ${listener:-} ]] && kill -0 "$listener" 2>/dev/null; then kill "$listener"; fi; }
 undo_units() {
   for unit in b2-copy@testhost.timer b2-copy@otherhost.timer; do
     if systemctl is-enabled --quiet "$unit"; then systemctl disable --now "$unit"; fi
@@ -386,18 +387,7 @@ assert len(json.load(open(sys.argv[1]))) == 2
 PY
 printf 'PASS wrong password fails without changing B2 snapshots\n'
 
-python3 - "$work/listener-ready" <<'PY' &
-import pathlib, socket, sys, time
-server = socket.socket()
-server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-server.bind(('127.0.0.1', 0))
-server.listen()
-pathlib.Path(sys.argv[1]).write_text(str(server.getsockname()[1]))
-while True:
-    connection, _ = server.accept()
-    time.sleep(120)
-    connection.close()
-PY
+python3 tests/lib/hanging_listener.py 0 "$work/listener-ready" "$work/listener-held" &
 listener=$!
 undo_add 'stop hanging listener' undo_listener
 for ((attempt=0; attempt<40; attempt++)); do [[ -s $work/listener-ready ]] && break; sleep 0.25; done
@@ -406,12 +396,38 @@ listener_port=$(<"$work/listener-ready")
 sed -i "s@:8333/b2copy-locked@:$listener_port/b2copy-locked@" "$cred"
 test_before=$(read_time copy testhost)
 wait_past "$test_before"
+containers=$(container_ids as_bs)
+container_orphan as_bs b2-copy@testhost.service b2-copy-run@testhost.service "$work/listener-held" ||
+  fail 'the copy whose podman is killed must fail with a signal'
+containers_after=$(container_ids as_bs)
+[[ $containers_after == "$containers" ]] || fail 'a copy whose podman is killed must leave no container'
+[[ $(read_time copy testhost) == "$test_before" ]] || fail 'a copy whose podman is killed must keep the recorded success'
+printf 'PASS a copy whose podman is killed leaves no container\n'
+containers=$(container_ids as_bs)
 if systemctl start b2-copy@testhost.service; then fail 'hanging S3 run must time out'; fi
 [[ $(read_time copy testhost) == "$test_before" ]] || fail 'a copy that times out must keep the recorded success'
 [[ $(as_bs systemctl --user show b2-copy-run@testhost.service -p Result --value) == timeout ]] ||
   fail 'run unit must report timeout'
 [[ $(systemctl show b2-copy@testhost.service -p Result --value) == exit-code ]] ||
   fail 'system service must report exit-code'
+containers_after=$(container_ids as_bs)
+[[ $containers_after == "$containers" ]] || fail 'a copy that times out must leave no container'
 printf 'PASS hanging S3 run times out in the user unit\n'
+sed -i "s@:$listener_port/b2copy-locked@:8333/b2copy-locked@" "$cred"
+restic_b2 snapshots --json >"$work/b2-after-hang.json"
+python3 - "$work/b2-after-hang.json" <<'PY' || fail 'a copy that ends early must add no snapshot'
+import json, sys
+assert len(json.load(open(sys.argv[1]))) == 2
+PY
+
+test_before=$(read_time copy testhost)
+wait_past "$test_before"
+as_bs podman create --name b2-copy-testhost "$restic_image" version >/dev/null
+systemctl start b2-copy@testhost.service || fail 'a copy must run over a leftover container with its name'
+(( $(read_time copy testhost) > test_before )) || fail 'the copy over a leftover container must record its success'
+rc=0
+as_bs podman container exists b2-copy-testhost || rc=$?
+[[ $rc == 1 ]] || fail "the copy must leave no container with its name, got $rc"
+printf 'PASS a copy replaces a leftover container and leaves none\n'
 
 printf 'PASS all B2 copy role cases\n'

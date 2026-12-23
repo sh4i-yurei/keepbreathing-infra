@@ -21,6 +21,7 @@ done
 source tests/lib/undo.sh
 source tests/lib/runner.sh
 source tests/lib/journal.sh
+source tests/lib/containers.sh
 work=$(mktemp -d)
 point=$work/backup
 textfile=$work/textfile
@@ -354,6 +355,51 @@ grep -Fq 'command failed: exit status' "$work/stopped.log" ||
 as_kb podman rm keepbreath-redis >/dev/null
 start_redis "$redis_password"
 printf 'PASS a stopped container fails without a snapshot or retry\n'
+
+# A held Redis never finishes the export, so the pull hangs until something ends it.
+undo_redis_hold() {
+  local running
+  running=$(as_kb podman inspect --format '{{.State.Running}}' keepbreath-redis 2>/dev/null) || return 0
+  if [[ $running == true ]]; then as_kb podman kill --signal CONT keepbreath-redis >/dev/null; fi
+}
+count=$(snapshot_count testweb)
+plant_record pull testweb 1 93600
+as_kb podman kill --signal STOP keepbreath-redis >/dev/null
+undo_add 'release held Redis' undo_redis_hold
+
+for ((attempt=0; attempt<240; attempt++)); do
+  if pgrep -x redis-cli >/dev/null; then touch "$work/export-held"; break; fi
+  sleep 0.25
+done &
+export_watch=$!
+containers=$(container_ids as_hp)
+container_orphan as_hp hub-pull@testweb.service hub-pull-run@testweb.service "$work/export-held" ||
+  fail 'the pull whose podman is killed must fail with a signal'
+containers_after=$(container_ids as_hp)
+[[ $containers_after == "$containers" ]] || fail 'a pull whose podman is killed must leave no container'
+wait "$export_watch"
+printf 'PASS a pull whose podman is killed leaves no container\n'
+
+containers=$(container_ids as_hp)
+if systemctl start hub-pull@testweb.service; then fail 'a hanging pull must time out'; fi
+[[ $(as_hp systemctl --user show hub-pull-run@testweb.service -p Result --value) == timeout ]] ||
+  fail 'the hanging pull run unit must report timeout'
+containers_after=$(container_ids as_hp)
+[[ $containers_after == "$containers" ]] || fail 'a pull that times out must leave no container'
+as_kb podman kill --signal CONT keepbreath-redis >/dev/null
+[[ $(snapshot_count testweb) == "$count" ]] || fail 'a pull that ends early must add no snapshot'
+[[ $(read_record pull testweb) == 1 ]] || fail 'a pull that ends early must not record a success'
+printf 'PASS a hanging pull times out without a container or snapshot\n'
+
+as_hp podman create --name hub-pull-testweb "$restic_image" version >/dev/null
+started=$(date +%s)
+systemctl start hub-pull@testweb.service || fail 'a pull must run over a leftover container with its name'
+[[ $(snapshot_count testweb) == $((count + 1)) ]] || fail 'the pull over a leftover container must add one snapshot'
+require_record pull testweb "$started" 93600
+rc=0
+as_hp podman container exists hub-pull-testweb || rc=$?
+[[ $rc == 1 ]] || fail "the pull must leave no container with its name, got $rc"
+printf 'PASS a pull replaces a leftover container and leaves none\n'
 
 # Case 8: a wrong host key fails before login.
 cp -p -- "$known_hosts" "$work/known_hosts"

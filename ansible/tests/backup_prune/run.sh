@@ -19,6 +19,7 @@ if [[ -e $writer ]]; then fail "$writer already exists"; fi
 source tests/lib/undo.sh
 source tests/lib/runner.sh
 source tests/lib/journal.sh
+source tests/lib/containers.sh
 work=$(mktemp -d)
 point=$work/backup
 textfile=$work/textfile
@@ -513,18 +514,7 @@ chown bptest:bptest "$hub_password"
 chmod 0600 "$hub_password"
 printf 'PASS wrong hub password fails preview and service before B2\n'
 
-python3 - "$work/listener-ready" <<'PY' &
-import pathlib, socket, sys, time
-server = socket.socket()
-server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-server.bind(('127.0.0.1', 0))
-server.listen()
-pathlib.Path(sys.argv[1]).write_text(str(server.getsockname()[1]))
-while True:
-    connection, _ = server.accept()
-    time.sleep(120)
-    connection.close()
-PY
+python3 tests/lib/hanging_listener.py 0 "$work/listener-ready" "$work/listener-held" &
 listener=$!
 undo_add 'stop hanging listener' undo_listener
 for ((attempt=0; attempt<40; attempt++)); do [[ -s $work/listener-ready ]] && break; sleep 0.25; done
@@ -533,12 +523,44 @@ listener_port=$(<"$work/listener-ready")
 sed -i "s@:8333/b2prune-locked@:$listener_port/b2prune-locked@" "$cred"
 read_records
 wait_past_records
+left=
+for stage in check prune; do
+  containers=$(container_ids as_bp)
+  container_orphan as_bp "backup-$stage@testhost.service" "backup-$stage-run@testhost.service" "$work/listener-held" ||
+    fail "the $stage whose podman is killed must fail with a signal"
+  containers_after=$(container_ids as_bp)
+  [[ $containers_after == "$containers" ]] || left+=" $stage"
+done
+[[ -z $left ]] || fail "a killed run must leave no container:$left"
+for stage in check prune; do
+  [[ $(read_time "$stage" testhost) == "${times[$stage-testhost]}" ]] ||
+    fail "a $stage whose podman is killed must keep the recorded success"
+done
+printf 'PASS a check and a prune whose podman is killed leave no container\n'
+containers=$(container_ids as_bp)
 if systemctl start backup-prune@testhost.service; then fail 'hanging B2 run must time out'; fi
 [[ $(read_time prune testhost) == "${times[prune-testhost]}" ]] || fail 'a prune that times out must keep the recorded success'
 [[ $(as_bp systemctl --user show backup-prune-run@testhost.service -p Result --value) == timeout ]] ||
   fail 'run unit must report timeout'
 [[ $(systemctl show backup-prune@testhost.service -p Result --value) == exit-code ]] ||
   fail 'system service must report exit-code'
+containers_after=$(container_ids as_bp)
+[[ $containers_after == "$containers" ]] || fail 'a prune that times out must leave no container'
 printf 'PASS hanging B2 endpoint times out in the user unit\n'
+sed -i "s@:$listener_port/b2prune-locked@:8333/b2prune-locked@" "$cred"
+snapshots
+assert_snapshot_ids 0 2 3
+
+for stage in check prune; do
+  read_records
+  wait_past_records
+  as_bp podman create --name "backup-$stage-testhost" "$restic_image" version >/dev/null
+  systemctl start "backup-$stage@testhost.service" || fail "a $stage must run over a leftover container with its name"
+  require_newer "$stage-testhost" "the $stage over a leftover container must record its success"
+  rc=0
+  as_bp podman container exists "backup-$stage-testhost" || rc=$?
+  [[ $rc == 1 ]] || fail "the $stage must leave no container with its name, got $rc"
+done
+printf 'PASS a check and a prune replace a leftover container and leave none\n'
 
 printf 'backup-prune driver: all cases passed\n'

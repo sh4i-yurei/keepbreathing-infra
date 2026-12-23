@@ -1,4 +1,6 @@
 # Managed by Ansible (roles/hub_pull). Edits here are overwritten.
+# When the run ends early, systemd stops podman but the container can keep running, so
+# ExecStopPost removes it by name (Backups decision 72). --replace clears one that is left anyway.
 # One connection a night, never restarted or retried, so a broken key can't trip a droplet's
 # fail2ban against control (Backups decision 65).
 [Unit]
@@ -8,7 +10,7 @@ Description=Pull %i's export into its hub repository
 Type=oneshot
 TimeoutStartSec={{ hub_pull_timeout }}
 EnvironmentFile=/home/{{ hub_pull_user }}/.config/hub-pull/%i.conf
-ExecStart=/usr/bin/podman run --rm --network host --security-opt label=disable \
+ExecStart=/usr/bin/podman run --rm --replace --name hub-pull-%i --network host --security-opt label=disable \
   --env-file /home/{{ hub_pull_user }}/.config/hub-pull/%i.env \
   --volume /home/{{ hub_pull_user }}/.ssh/hub-pull:/ssh/key:ro \
   --volume /home/{{ hub_pull_user }}/.config/hub-pull/known_hosts:/ssh/known_hosts:ro \
@@ -16,3 +18,4 @@ ExecStart=/usr/bin/podman run --rm --network host --security-opt label=disable \
   --stdin-filename ${HUB_PULL_STREAM} --stdin-from-command -- \
   ssh -T -i /ssh/key -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes \
   -o UserKnownHostsFile=/ssh/known_hosts hubexport@${HUB_PULL_ADDRESS}
+ExecStopPost=/usr/bin/podman rm --force --ignore --time 30 hub-pull-%i

@@ -631,4 +631,126 @@ Describe 'VM autostart entry scripts' {
         Test-Path -LiteralPath (Join-Path $pending 'stop-bad.json') | Should Be $false
         Test-Path -LiteralPath (Join-Path $pending 'stop-half.json.tmp') | Should Be $true
     }
+
+    It 'P15: logs a record that could not be written at startup and leaves the start outcome as it was' {
+        [IO.File]::WriteAllText((Join-Path $script:caseRoot 'pending'), 'a file, not a folder')
+        $rejected = New-PushHarness -Responses @(401)
+        $aborted = New-StartStub -StatesBefore @{ AlmaServ = 'aborted' }
+        $caught = $false
+        $results = @()
+
+        try { $results = @(Invoke-StartupWithPush -Root $script:caseRoot -StartAction $aborted -Harness $rejected) }
+        catch { $caught = $true }
+
+        $caught | Should Be $false
+        $results.Count | Should Be 4
+        $rejected.Pushes.Count | Should Be 1
+        (Get-LogText -LogRoot $script:logRoot) | Should Match '\[startup\] Warning: The stop push step failed: '
+    }
+
+    It 'P16: writes the aborted record in the same format as the stop record' {
+        $pending = Join-Path $script:caseRoot 'pending'
+        $rejected = New-PushHarness -Responses @(401)
+        $aborted = New-StartStub -StatesBefore @{ AlmaServ = 'aborted'; hub = 'aborted' }
+        $started = [DateTime]::UtcNow
+
+        $results = @(Invoke-StartupWithPush -Root $script:caseRoot -StartAction $aborted -Harness $rejected)
+        $ended = [DateTime]::UtcNow
+
+        $results.Count | Should Be 4
+        $files = @(Get-PendingFiles -Directory $pending)
+        $files.Count | Should Be 1
+        $files[0].Name | Should Match '^stop-\d{8}T\d{9}Z\.json$'
+        [IO.File]::ReadAllBytes($files[0].FullName)[0] | Should Be 0x7B
+        $record = Read-PendingRecord -Path $files[0].FullName
+        $stoppedAt = [DateTime]::Parse([string] $record.StoppedAt,
+            [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind)
+        $stoppedAt.Kind | Should Be 'Utc'
+        ($stoppedAt -ge $started) | Should Be $true
+        ($stoppedAt -le $ended) | Should Be $true
+        (@($record.Vms | ForEach-Object { $_.VmName }) -join ',') | Should BeExactly 'AlmaServ,hub'
+        foreach ($vm in $record.Vms) {
+            (@($vm.PSObject.Properties.Name | Sort-Object) -join ',') | Should BeExactly 'Action,ElapsedSeconds,Error,VmName'
+            $vm.Action | Should BeExactly 'AbortedAtStartup'
+            ($vm.ElapsedSeconds -is [int]) | Should Be $true
+            $vm.ElapsedSeconds | Should Be 0
+            ($null -eq $vm.Error) | Should Be $true
+        }
+    }
+
+    It 'R1: the shared writer names the file and fills the record from what it is given' {
+        . (Join-Path $sourceRoot 'EntryPoint.Common.ps1')
+        $pending = Join-Path $script:caseRoot 'new\pending'
+        $stoppedAt = [DateTime]::new(2026, 12, 10, 22, 22, 1, 234, [DateTimeKind]::Utc)
+        $errorText = 'caf' + [char] 0x00E9 + ' ' + [char] 0x2192 + ' E_FAIL'
+        $vms = @([pscustomobject]@{ VmName = 'hub'; Action = 'SaveFailed'; ElapsedSeconds = 41.2; Error = $errorText; Extra = 'x' })
+
+        $output = Write-VmAutostartStopRecord -PendingDirectory $pending -StoppedAt $stoppedAt -Vms $vms
+
+        ($null -eq $output) | Should Be $true
+        $files = @(Get-PendingFiles -Directory $pending)
+        $files.Count | Should Be 1
+        $files[0].Name | Should BeExactly 'stop-20261210T222201234Z.json'
+        [IO.File]::ReadAllBytes($files[0].FullName)[0] | Should Be 0x7B
+        $text = [IO.File]::ReadAllText($files[0].FullName)
+        $text | Should Match '"StoppedAt":\s*"2026-12-10T22:22:01\.2340000Z"'
+        $text | Should Match '"Vms":\s*\['
+        $record = $text | ConvertFrom-Json
+        @($record.Vms).Count | Should Be 1
+        (@($record.Vms[0].PSObject.Properties.Name | Sort-Object) -join ',') | Should BeExactly 'Action,ElapsedSeconds,Error,VmName'
+        $record.Vms[0].VmName | Should BeExactly 'hub'
+        $record.Vms[0].Action | Should BeExactly 'SaveFailed'
+        $record.Vms[0].ElapsedSeconds | Should Be 41.2
+        $record.Vms[0].Error | Should BeExactly $errorText
+    }
+
+    It 'R2: the shared writer throws and leaves no record when its temporary file cannot be written' {
+        . (Join-Path $sourceRoot 'EntryPoint.Common.ps1')
+        $pending = Join-Path $script:caseRoot 'pending'
+        New-Item -ItemType Directory -Path (Join-Path $pending 'stop-20261210T222201234Z.json.tmp') -Force | Out-Null
+        $stoppedAt = [DateTime]::new(2026, 12, 10, 22, 22, 1, 234, [DateTimeKind]::Utc)
+        $vms = @([pscustomobject]@{ VmName = 'hub'; Action = 'SavedState'; ElapsedSeconds = 1; Error = $null })
+        $thrown = $null
+
+        try { Write-VmAutostartStopRecord -PendingDirectory $pending -StoppedAt $stoppedAt -Vms $vms }
+        catch { $thrown = $_.Exception }
+
+        ($null -ne $thrown) | Should Be $true
+        ($thrown -is [Management.Automation.CommandNotFoundException]) | Should Be $false
+        @(Get-ChildItem -LiteralPath $pending -File -Force).Count | Should Be 0
+    }
+
+    It 'R3: the shared writer names the file the same way under a Buddhist calendar' {
+        . (Join-Path $sourceRoot 'EntryPoint.Common.ps1')
+        $pending = Join-Path $script:caseRoot 'pending'
+        $stoppedAt = [DateTime]::new(2026, 12, 10, 22, 22, 1, 234, [DateTimeKind]::Utc)
+        $vms = @([pscustomobject]@{ VmName = 'hub'; Action = 'SavedState'; ElapsedSeconds = 1; Error = $null })
+        $thread = [Threading.Thread]::CurrentThread
+        $before = $thread.CurrentCulture
+
+        try {
+            $thread.CurrentCulture = [Globalization.CultureInfo]::GetCultureInfo('th-TH')
+            Write-VmAutostartStopRecord -PendingDirectory $pending -StoppedAt $stoppedAt -Vms $vms
+        }
+        finally { $thread.CurrentCulture = $before }
+
+        @(Get-PendingFiles -Directory $pending)[0].Name | Should BeExactly 'stop-20261210T222201234Z.json'
+    }
+
+    It 'R4: the shared writer throws when the finished record cannot be renamed into place' {
+        . (Join-Path $sourceRoot 'EntryPoint.Common.ps1')
+        $pending = Join-Path $script:caseRoot 'pending'
+        New-Item -ItemType Directory -Path $pending -Force | Out-Null
+        $stoppedAt = [DateTime]::new(2026, 12, 10, 22, 22, 1, 234, [DateTimeKind]::Utc)
+        $vms = @([pscustomobject]@{ VmName = 'hub'; Action = 'SavedState'; ElapsedSeconds = 1; Error = $null })
+        $thrown = $null
+        $held = [IO.File]::Open((Join-Path $pending 'stop-20261210T222201234Z.json'), 'Create', 'Write', 'None')
+
+        try { Write-VmAutostartStopRecord -PendingDirectory $pending -StoppedAt $stoppedAt -Vms $vms }
+        catch { $thrown = $_.Exception }
+        finally { $held.Dispose() }
+
+        ($null -ne $thrown) | Should Be $true
+        ($thrown -is [Management.Automation.CommandNotFoundException]) | Should Be $false
+    }
 }

@@ -38,25 +38,8 @@ try {
         # The next startup reads this record and sends one push about it. A failed write is
         # logged and never changes the outcome of the stop.
         try {
-            $stoppedAt = [DateTime]::UtcNow
-            $record = @{
-                StoppedAt = $stoppedAt.ToString('o', [Globalization.CultureInfo]::InvariantCulture)
-                Vms       = [object[]] @($uncleanVms | ForEach-Object {
-                        @{
-                            VmName         = $_.VmName
-                            Action         = $_.Action
-                            ElapsedSeconds = $_.ElapsedSeconds
-                            Error          = $_.Error
-                        }
-                    })
-            }
-            $recordJson = ConvertTo-Json -InputObject $record -Depth 5
-            New-Item -ItemType Directory -Path $PendingDirectory -Force -ErrorAction Stop | Out-Null
-            $recordName = 'stop-{0}Z.json' -f $stoppedAt.ToString('yyyyMMddTHHmmssfff', [Globalization.CultureInfo]::InvariantCulture)
-            $recordPath = Join-Path $PendingDirectory $recordName
-            $temporaryPath = "$recordPath.tmp"
-            [IO.File]::WriteAllText($temporaryPath, $recordJson, (New-Object Text.UTF8Encoding($false)))
-            Move-Item -LiteralPath $temporaryPath -Destination $recordPath -Force -ErrorAction Stop
+            Write-VmAutostartStopRecord -PendingDirectory $PendingDirectory `
+                -StoppedAt ([DateTime]::UtcNow) -Vms $uncleanVms
         }
         catch {
             Write-VmAutostartLog -LogDirectory $LogDirectory -EntryPoint 'stop' -Message (

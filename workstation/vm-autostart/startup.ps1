@@ -35,7 +35,6 @@ if (-not $PushAction) {
 if (-not $DelayAction) { $DelayAction = { param($Seconds) Start-Sleep -Seconds $Seconds } }
 
 $invariant = [Globalization.CultureInfo]::InvariantCulture
-$utf8NoBom = New-Object Text.UTF8Encoding($false)
 
 function Write-StartupLog {
     param([string] $Message)
@@ -140,18 +139,10 @@ function Get-PushLines {
 function Write-AbortedRecord {
     param([string[]] $VmNames)
 
-    $now = [DateTime]::UtcNow
-    $record = @{
-        StoppedAt = $now.ToString('o', $invariant)
-        Vms       = [object[]] @($VmNames | ForEach-Object {
-                @{ VmName = $_; Action = 'AbortedAtStartup'; ElapsedSeconds = 0; Error = $null }
-            })
-    }
-    $json = ConvertTo-Json -InputObject $record -Depth 5
-    New-Item -ItemType Directory -Path $PendingDirectory -Force -ErrorAction Stop | Out-Null
-    $path = Join-Path $PendingDirectory ('stop-{0}Z.json' -f $now.ToString('yyyyMMddTHHmmssfff', $invariant))
-    [IO.File]::WriteAllText("$path.tmp", $json, $utf8NoBom)
-    Move-Item -LiteralPath "$path.tmp" -Destination $path -Force -ErrorAction Stop
+    $vms = @($VmNames | ForEach-Object {
+            [pscustomobject]@{ VmName = $_; Action = 'AbortedAtStartup'; ElapsedSeconds = 0; Error = $null }
+        })
+    Write-VmAutostartStopRecord -PendingDirectory $PendingDirectory -StoppedAt ([DateTime]::UtcNow) -Vms $vms
 }
 
 # Sends one push about the pending stop records and the VMs found aborted. It never throws.

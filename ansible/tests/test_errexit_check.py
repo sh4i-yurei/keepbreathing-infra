@@ -297,6 +297,22 @@ def test_shfmt_is_found_beside_python_and_its_absence_is_refused(tmp_path, monke
     )
 
 
+def test_shfmt_on_path_is_used_when_python_has_no_adjacent_copy(tmp_path, monkeypatch):
+    path = script_workflow(tmp_path, "! id y\necho z")
+    folder = tmp_path / "bin"
+    stand_in(
+        folder,
+        "shfmt",
+        """echo '{"Stmts":[{"Pos":{"Line":1},"Negated":true},{"Pos":{"Line":2}}]}'""",
+    )
+    monkeypatch.setenv("PATH", str(folder))
+    monkeypatch.setattr(sys, "executable", str(tmp_path / "absent" / "python"))
+
+    assert find_skipped_negations(path) == [
+        Finding("demo", 0, *lines_holding(path, "! id y"))
+    ]
+
+
 # G10
 def test_the_accepted_shells_are_the_ones_the_runner_starts_with_errexit():
     assert ACCEPTED_SHELLS == set(SHELLS)
@@ -354,6 +370,15 @@ def test_a_backgrounded_last_line_is_found(tmp_path):
         Finding("demo", 0, first),
         Finding("demo", 1, second),
     ]
+
+
+def test_multiline_expression_preserves_a_condition_last_statement(tmp_path):
+    path = script_workflow(
+        tmp_path,
+        "if ! ${{\n  github.ref\n}}\nthen :; fi\necho z",
+    )
+
+    assert find_skipped_negations(path) == []
 
 
 def backup_prune_step(name):

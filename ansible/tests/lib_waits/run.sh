@@ -208,6 +208,7 @@ case_U_b() {
   grep -q 'try 50 failed' "$case_dir/stderr" || case_fail 'last failed try was not printed'
   grep -q 'still mounted after 50 tries' "$case_dir/stderr" || case_fail 'final failure was not printed'
   grep -q "holder pid=$case_holder comm=sleep via=cwd" "$case_dir/stderr" || case_fail 'persistent cwd holder was not named'
+  (( SECONDS - start >= 9 )) || case_fail 'unmount did not wait between tries'
 }
 case_U_c() {
   trap case_cleanup EXIT

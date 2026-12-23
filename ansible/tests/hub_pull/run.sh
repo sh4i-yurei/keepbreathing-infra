@@ -20,6 +20,7 @@ done
 
 source tests/lib/undo.sh
 source tests/lib/runner.sh
+source tests/lib/journal.sh
 work=$(mktemp -d)
 point=$work/backup
 textfile=$work/textfile
@@ -86,11 +87,6 @@ log = pathlib.Path(sys.argv[1]).read_text()
 messages = [json.loads(match).get('msg') for match in re.findall(r'^fatal: \[localhost\]: FAILED! => (\{.*\})$', log, re.M)]
 assert messages and messages[-1] == sys.argv[2], messages
 PY
-}
-run_cursor() { journalctl --no-pager -n 1 --show-cursor -o cat | sed -n 's/^-- cursor: //p'; }
-run_output() {
-  journalctl --no-pager -o cat --after-cursor="$1" "_UID=$hp_uid" \
-    "_SYSTEMD_USER_UNIT=hub-pull-run@$2.service" SYSLOG_IDENTIFIER=podman >"$3"
 }
 task_status() {
   python3 - "$1" "$2" <<'PY2'
@@ -347,11 +343,12 @@ printf 'PASS the sudo rule allows only the bare script\n'
 count=$(snapshot_count testweb)
 as_kb podman stop keepbreath-redis >/dev/null
 plant_record pull testweb 1 93600
-cursor=$(run_cursor)
+cursor=$(journal_cursor)
 if systemctl start hub-pull@testweb.service; then fail 'a stopped container must fail the pull'; fi
 [[ $(read_record pull testweb) == 1 ]] || fail 'a failed pull must not record a success'
-run_output "$cursor" testweb "$work/stopped.log"
-grep -Fq 'command failed: exit status' "$work/stopped.log" || fail 'restic must report the failed export'
+journal_read "$cursor" "$hp_uid" "$work/stopped.log"
+grep -Fq 'command failed: exit status' "$work/stopped.log" ||
+  { cat "$work/stopped.log" >&2; fail 'restic must report the failed export'; }
 [[ $(snapshot_count testweb) == "$count" ]] || fail 'a failed export must leave no snapshot'
 [[ $(as_hp systemctl --user show hub-pull-run@testweb.service -p NRestarts --value) == 0 ]] || fail 'the pull must not restart'
 as_kb podman rm keepbreath-redis >/dev/null
@@ -363,10 +360,11 @@ cp -p -- "$known_hosts" "$work/known_hosts"
 ssh-keygen -q -t ed25519 -N '' -f "$work/other_host" <<<y >/dev/null
 printf '127.0.0.1 %s\n' "$(cut -d' ' -f1,2 "$work/other_host.pub")" >"$known_hosts"
 count=$(snapshot_count testweb)
-cursor=$(run_cursor)
+cursor=$(journal_cursor)
 if systemctl start hub-pull@testweb.service; then fail 'a wrong host key must fail the pull'; fi
-run_output "$cursor" testweb "$work/hostkey.log"
-grep -Fq 'Host key verification failed.' "$work/hostkey.log" || fail 'ssh must refuse the wrong host key'
+journal_read "$cursor" "$hp_uid" "$work/hostkey.log"
+grep -Fq 'Host key verification failed.' "$work/hostkey.log" ||
+  { cat "$work/hostkey.log" >&2; fail 'ssh must refuse the wrong host key'; }
 [[ $(snapshot_count testweb) == "$count" ]] || fail 'a wrong host key must leave no snapshot'
 cp -p -- "$work/known_hosts" "$known_hosts"
 printf 'PASS a wrong host key fails before login\n'
@@ -374,10 +372,11 @@ printf 'PASS a wrong host key fails before login\n'
 # An unknown host must also fail. This catches accept-new, which refuses only changed keys.
 : >"$known_hosts"
 count=$(snapshot_count testweb)
-cursor=$(run_cursor)
+cursor=$(journal_cursor)
 if systemctl start hub-pull@testweb.service; then fail 'an unknown host key must fail the pull'; fi
-run_output "$cursor" testweb "$work/unknown-host.log"
-grep -Fq 'Host key verification failed.' "$work/unknown-host.log" || fail 'ssh must refuse an unknown host key'
+journal_read "$cursor" "$hp_uid" "$work/unknown-host.log"
+grep -Fq 'Host key verification failed.' "$work/unknown-host.log" ||
+  { cat "$work/unknown-host.log" >&2; fail 'ssh must refuse an unknown host key'; }
 [[ $(snapshot_count testweb) == "$count" ]] || fail 'an unknown host key must leave no snapshot'
 cp -p -- "$work/known_hosts" "$known_hosts"
 printf 'PASS an unknown host key fails before login\n'
@@ -408,10 +407,11 @@ printf 'PASS verify fails when a pull records no success\n'
 as_kb podman rm -f keepbreath-redis >/dev/null
 start_redis "$(python3 -c 'import secrets; print(secrets.token_hex(16))')"
 count=$(snapshot_count testweb)
-cursor=$(run_cursor)
+cursor=$(journal_cursor)
 if systemctl start hub-pull@testweb.service; then fail 'a wrong Redis password must fail the pull'; fi
-run_output "$cursor" testweb "$work/auth.log"
-grep -Fq 'AUTH failed' "$work/auth.log" || fail 'redis-cli must report the failed AUTH'
+journal_read "$cursor" "$hp_uid" "$work/auth.log"
+grep -Fq 'AUTH failed' "$work/auth.log" ||
+  { cat "$work/auth.log" >&2; fail 'redis-cli must report the failed AUTH'; }
 [[ $(snapshot_count testweb) == "$count" ]] || fail 'a failed AUTH must leave no snapshot'
 printf 'PASS a wrong Redis password fails without a snapshot\n'
 
@@ -470,9 +470,9 @@ printf 'PASS a pull of the tar export takes a snapshot of its files\n'
 # A missing tar path fails the export, and with it the pull, with no snapshot or retry.
 rm -rf --one-file-system -- /root/.hub-export-test
 count=$(snapshot_count testmail)
-cursor=$(run_cursor)
+cursor=$(journal_cursor)
 if systemctl start hub-pull@testmail.service; then fail 'a missing tar path must fail the pull'; fi
-run_output "$cursor" testmail "$work/missing-path.log"
+journal_read "$cursor" "$hp_uid" "$work/missing-path.log"
 # restic prefixes each line its command writes to standard error with "subprocess ssh: ".
 grep -Fxq 'subprocess ssh: tar: root/.hub-export-test: Cannot stat: No such file or directory' "$work/missing-path.log" ||
   { cat "$work/missing-path.log" >&2; fail 'tar must report the missing path'; }

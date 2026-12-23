@@ -424,7 +424,7 @@ jobs:
           test "$before_file" = "$(sudo sha256sum /etc/environment | cut -d' ' -f1)" || { echo 'ASSERTION FAILED: /etc/environment changed'; exit 1; }
           test "$before_manager" = "$(systemctl show-environment)" || { echo 'ASSERTION FAILED: system manager environment changed'; exit 1; }
           sudo kill "$(cat /tmp/vw-held-mount.pid)"
-          sudo umount "$(cat /tmp/vw-held-mount)"
+          sudo bash -c 'source tests/lib/unmount.sh && unmount_wait "$1"' _ "$(cat /tmp/vw-held-mount)"
       - name: Failed image pull removes Vaultwarden system units
         run: |
           before_file=$(sudo sha256sum /etc/environment | cut -d' ' -f1)

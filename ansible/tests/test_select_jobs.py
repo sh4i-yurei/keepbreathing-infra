@@ -135,6 +135,7 @@ DIFF_111 = [
         ),
         (["ansible/tests/test_ci_python.py", "README.md"], False, set()),
         (["ansible/tests/test_run_driver.py", "ci/run_driver.py"], False, set()),
+        (["ci/errexit_check.py"], False, set()),
         (
             [
                 "ARCHITECTURE.md",

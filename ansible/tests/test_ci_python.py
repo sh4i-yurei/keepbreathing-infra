@@ -190,7 +190,7 @@ def test_python_job_and_pull_request_trigger() -> None:
         "system_packages": '["podman", "openssh-server", "sudo"]',
         "install_command": (
             "python -m pip install -r requirements.txt pytest==9.1.1 "
-            "pytest-cov==7.1.0 && ansible-galaxy collection install "
+            "pytest-cov==7.1.0 shfmt-py==4.3.0 && ansible-galaxy collection install "
             "-r ansible/collections/requirements.yml"
         ),
     }

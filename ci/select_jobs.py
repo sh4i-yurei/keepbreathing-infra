@@ -141,7 +141,7 @@ def select_jobs(changed_paths, root):
                 and parts[:2] == ("ansible", "tests")
                 and path.endswith(".py")
             )
-            or path == "ci/run_driver.py"
+            or path in ("ci/run_driver.py", "ci/errexit_check.py")
             or parts[:2] == ("ci", "driver-image")
             or parts[:1] in {("workstation",), ("tailscale",)}
             or parts[:2] == ("ansible", "playbooks")

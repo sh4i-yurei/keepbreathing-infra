@@ -89,7 +89,7 @@ jobs:
           fi
           grep -Fx 'ASSERTION FAILED: backup prune units already exist' /tmp/backup-prune-existing-unit.log
           test -e /etc/systemd/system/backup-prune@.timer
-          ! id bptest
+          if id bptest; then echo 'ASSERTION FAILED: bptest survived unit refusal'; exit 1; fi
           sudo rm /etc/systemd/system/backup-prune@.timer
           sudo cp -p /etc/hosts /tmp/backup-prune-hosts
           printf '127.0.0.1 s3.us-east-1.seaweedfs.test\n' | sudo tee -a /etc/hosts
@@ -126,9 +126,9 @@ jobs:
           test ! -e /etc/systemd/system/b2-copy@.service
           test ! -e /etc/systemd/system/b2-copy@.timer
           test ! -e /usr/local/libexec/backup-success
-          ! id bptest
-          ! sudo losetup --list | grep -F backup.img
-          ! sudo podman container exists backup-prune-weed
+          if id bptest; then echo 'ASSERTION FAILED: bptest survived cleanup'; exit 1; fi
+          loops=$(sudo losetup --list); if grep -F backup.img <<<"$loops"; then echo 'ASSERTION FAILED: backup.img loop device survived cleanup'; exit 1; fi
+          rc=0; sudo podman container exists backup-prune-weed || rc=$?; if [ "$rc" -eq 0 ]; then echo 'ASSERTION FAILED: backup-prune-weed container survived cleanup'; exit 1; elif [ "$rc" -ne 1 ]; then echo "ASSERTION FAILED: podman container exists exited $rc"; exit 1; fi
           test "$hosts_before" = "$(sudo sha256sum /etc/hosts | cut -d' ' -f1)"
           test "$environment_before" = "$(sudo sha256sum /etc/environment | cut -d' ' -f1)"
           test "$manager_before" = "$(systemctl show-environment)"
@@ -151,7 +151,7 @@ jobs:
           failure = next(i for i, line in enumerate(lines) if 'Deliberate failure after backup prune' in line)
           assert first < failure
           PY
-          ! grep -E '^CLEANUP FAILED:' /tmp/backup-prune-failure.log
+          if grep -E '^CLEANUP FAILED:' /tmp/backup-prune-failure.log; then echo 'ASSERTION FAILED: driver reported a cleanup failure'; exit 1; fi
           test ! -e /etc/systemd/system/backup-prune@.timer
           test ! -e /etc/systemd/system/backup-check@.timer
           test ! -e /etc/systemd/system/backup-prune@.service
@@ -161,9 +161,9 @@ jobs:
           test ! -e /usr/local/libexec/backup-success
           test -z "$(systemctl list-units --all --no-legend 'backup-*')"
           test -z "$(systemctl list-units --all --no-legend 'b2-copy*')"
-          ! id bptest
-          ! sudo losetup --list | grep -F backup.img
-          ! sudo podman container exists backup-prune-weed
+          if id bptest; then echo 'ASSERTION FAILED: bptest survived failure cleanup'; exit 1; fi
+          loops=$(sudo losetup --list); if grep -F backup.img <<<"$loops"; then echo 'ASSERTION FAILED: backup.img loop device survived failure cleanup'; exit 1; fi
+          rc=0; sudo podman container exists backup-prune-weed || rc=$?; if [ "$rc" -eq 0 ]; then echo 'ASSERTION FAILED: backup-prune-weed container survived failure cleanup'; exit 1; elif [ "$rc" -ne 1 ]; then echo "ASSERTION FAILED: podman container exists exited $rc"; exit 1; fi
           test "$hosts_before" = "$(sudo sha256sum /etc/hosts | cut -d' ' -f1)"
           test "$environment_before" = "$(sudo sha256sum /etc/environment | cut -d' ' -f1)"
           test "$manager_before" = "$(systemctl show-environment)"
@@ -1411,7 +1411,7 @@ jobs:
       caller_workflow: .github/workflows/ci.yml
       caller_job: python
       system_packages: '["podman", "openssh-server", "sudo"]'
-      install_command: python -m pip install -r requirements.txt pytest==9.1.1 pytest-cov==7.1.0 && ansible-galaxy collection install -r ansible/collections/requirements.yml
+      install_command: python -m pip install -r requirements.txt pytest==9.1.1 pytest-cov==7.1.0 shfmt-py==4.3.0 && ansible-galaxy collection install -r ansible/collections/requirements.yml
 
   tailscale:
     permissions:

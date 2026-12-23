@@ -385,6 +385,10 @@ python3 - "$work/b2-after-wrong.json" <<'PY' || fail 'wrong password must preser
 import json, sys
 assert len(json.load(open(sys.argv[1]))) == 2
 PY
+# The failed play left the wrong password on disk for both machines.
+for machine in testhost otherhost; do
+  printf '%s\n' "$correct_password" >"/home/bstest/.config/b2-copy/$machine/b2-password"
+done
 printf 'PASS wrong password fails without changing B2 snapshots\n'
 
 python3 tests/lib/hanging_listener.py 0 "$work/listener-ready" "$work/listener-held" &
@@ -423,7 +427,10 @@ PY
 test_before=$(read_time copy testhost)
 wait_past "$test_before"
 as_bs podman create --name b2-copy-testhost "$restic_image" version >/dev/null
-systemctl start b2-copy@testhost.service || fail 'a copy must run over a leftover container with its name'
+systemctl start b2-copy@testhost.service || {
+  as_bs systemctl --user status b2-copy-run@testhost.service --no-pager --full || :
+  fail 'a copy must run over a leftover container with its name'
+}
 (( $(read_time copy testhost) > test_before )) || fail 'the copy over a leftover container must record its success'
 rc=0
 as_bs podman container exists b2-copy-testhost || rc=$?

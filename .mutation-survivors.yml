@@ -296,3 +296,9 @@
   reason: "BaseHTTPRequestHandler.headers is an HTTPMessage whose header lookup is case insensitive. Content-Length and content-length return the same value."
 - mutant: workstation.wms_services.server.xǁ_Handlerǁ_read_json__mutmut_5
   reason: "BaseHTTPRequestHandler.headers is an HTTPMessage whose header lookup is case insensitive. Content-Length and CONTENT-LENGTH return the same value."
+- mutant: ci.errexit_check.x__skipped__mutmut_2
+  reason: "The status-used flag is only tested for truth. Passing None instead of False through a list item produces the same findings."
+- mutant: ci.errexit_check.x__skipped__mutmut_54
+  reason: "In a shfmt && or || node, X and Y receive the same flags in both versions; other keys contain metadata. In a pipeline, the extra flag reaches Y, but shfmt rejects a negation after the pipe."
+- mutant: ci.errexit_check.x__skipped__mutmut_63
+  reason: "The status-used flag is only tested for truth. Passing None instead of False through an unlisted key produces the same findings."

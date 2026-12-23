@@ -120,6 +120,14 @@ def test_a_negation_whose_status_nothing_uses_is_found(tmp_path, form):
     assert find_skipped_negations(path) == [Finding("demo", 0, line)]
 
 
+def test_a_function_negation_under_an_unlisted_ast_key_is_found(tmp_path):
+    path = script_workflow(tmp_path, "f() ! true\necho after")
+
+    assert find_skipped_negations(path) == [
+        Finding("demo", 0, *lines_holding(path, "! true"))
+    ]
+
+
 # G4
 def test_a_negation_whose_status_is_used_is_not_found(tmp_path):
     path = script_workflow(

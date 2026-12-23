@@ -1,6 +1,7 @@
 """Repository CI must exercise Python tests on every pull request and every push to main."""
 
 from pathlib import Path
+import re
 
 import pytest
 import yaml
@@ -193,3 +194,12 @@ def test_python_job_and_pull_request_trigger() -> None:
             "-r ansible/collections/requirements.yml"
         ),
     }
+
+
+def test_architecture_lists_every_folder_with_a_bash_driver():
+    description = architecture_row("ansible/tests/")[1]
+    before, found, _ = description.partition(" have bash drivers and test playbooks")
+    assert found
+    listed = set(re.findall(r"`([^`]+)/`", before.rsplit(". ", 1)[-1]))
+    drivers = {path.parent.name for path in (ROOT / "ansible/tests").glob("*/run.sh")}
+    assert listed == drivers

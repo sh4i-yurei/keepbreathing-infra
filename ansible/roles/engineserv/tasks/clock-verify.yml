@@ -14,7 +14,8 @@
   ansible.builtin.fail:
     msg: >-
       engineserv: chronyc -n tracking failed:
-      {{ (engineserv_chronyc.stderr if engineserv_chronyc.stderr | trim else engineserv_chronyc.stdout) | trim }}
+      {{ [engineserv_chronyc.stderr, engineserv_chronyc.stdout, engineserv_chronyc.msg]
+      | map('trim') | select | first }}
   when: engineserv_chronyc.rc != 0
 
 - name: clock-verify | Parse chrony's tracking report

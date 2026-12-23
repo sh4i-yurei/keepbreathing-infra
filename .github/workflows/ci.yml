@@ -27,6 +27,7 @@ jobs:
       engineserv_postgres: ${{ steps.select.outputs.engineserv_postgres }}
       hub_backup_disk: ${{ steps.select.outputs.hub_backup_disk }}
       hub_pull: ${{ steps.select.outputs.hub_pull }}
+      lib_waits: ${{ steps.select.outputs.lib_waits }}
       openbao: ${{ steps.select.outputs.openbao }}
       openbao_backup: ${{ steps.select.outputs.openbao_backup }}
       openbao_client: ${{ steps.select.outputs.openbao_client }}
@@ -1285,6 +1286,17 @@ jobs:
       - run: ansible-galaxy collection install -r collections/requirements.yml
       - run: sudo apt-get update && sudo apt-get install -y xfsprogs
       - run: sudo env "PATH=$PATH" "ANSIBLE_COLLECTIONS_PATH=$HOME/.ansible/collections" bash tests/hub_backup_disk/run.sh
+
+  lib-waits:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.full == 'true' || needs.changes.outputs.lib_waits == 'true') }}
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ansible
+    steps:
+      - uses: actions/checkout@v7
+      - run: sudo env "PATH=$PATH" "RUNNER_ENVIRONMENT=$RUNNER_ENVIRONMENT" bash tests/lib_waits/run.sh
 
   engineserv-host:
     needs: changes

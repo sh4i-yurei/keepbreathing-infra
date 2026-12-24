@@ -459,4 +459,31 @@ as_vw podman container exists vaultwarden-backup || rc=$?
 [[ $rc == 1 ]] || fail "the backup must leave no container with its name, got $rc"
 printf 'PASS a backup replaces a leftover container and leaves none\n'
 
+# The stage removed: its system units and success go, and the account's own files stay.
+system_units=(/etc/systemd/system/vaultwarden-backup.timer /etc/systemd/system/vaultwarden-backup.service)
+play "$work/check-absent.log" --check -e vaultwarden_backup_state=absent
+grep -Fxq '    "msg": "Would remove the backup success of localhost"' "$work/check-absent.log" ||
+  fail 'the rehearsal must name the success it would remove'
+for unit in "${system_units[@]}"; do [[ -e $unit ]] || fail "the rehearsal must keep $unit"; done
+[[ $(systemctl is-active vaultwarden-backup.timer) == active ]] || fail 'the rehearsal must keep the timer active'
+read_record backup localhost >/dev/null || fail 'the rehearsal must keep the success'
+count=$(snapshot_count)
+mkdir "$dropins"
+printf '%s\n' '[Service]' 'ExecStart=' 'ExecStart=/usr/bin/false' >"$dropins/failed.conf"
+systemctl daemon-reload
+if systemctl start vaultwarden-backup.service; then fail 'the wrapper must have failed before absent'; fi
+rm -rf --one-file-system -- "$dropins"
+systemctl daemon-reload
+play "$work/absent.log" -e vaultwarden_backup_state=absent
+for unit in "${system_units[@]}"; do [[ ! -e $unit ]] || fail "absent must remove $unit"; done
+[[ $(systemctl show vaultwarden-backup.timer -p LoadState --value) == not-found ]] || fail 'absent must unload the timer'
+[[ $(systemctl show vaultwarden-backup.service -p ActiveState --value) == inactive ]] || fail "absent must clear the wrapper's failure"
+[[ ! -e /etc/systemd/system/timers.target.wants/vaultwarden-backup.timer ]] || fail 'absent must disable the timer'
+[[ ! -e $textfile/backup-backup-localhost.prom ]] || fail 'absent must remove the success'
+[[ -e $run_unit && -e $env_file ]] || fail "absent must keep the account's files"
+[[ $(snapshot_count) == "$count" ]] || fail 'absent must leave the snapshots alone'
+play "$work/absent-again.log" -e vaultwarden_backup_state=absent
+grep -Eq 'localhost[[:space:]]+:.*changed=0' "$work/absent-again.log" || fail 'a second absent play must change nothing'
+printf 'PASS absent removes the timer, the wrapper and the success\n'
+
 printf 'PASS all Vaultwarden backup role cases\n'

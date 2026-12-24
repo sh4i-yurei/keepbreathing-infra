@@ -20,6 +20,8 @@ TEMPLATE = ANSIBLE / "roles/node_exporter/templates/backup-success"
 USAGE = (
     "usage: backup-success [--if-absent] STAGE TARGET MAX_AGE_SECONDS\n"
     "       backup-success --read STAGE TARGET\n"
+    "       backup-success --list STAGE\n"
+    "       backup-success --remove STAGE TARGET\n"
     "STAGE and TARGET are lower-case letters, digits and hyphens, starting with a letter or a\n"
     "digit, and MAX_AGE_SECONDS is a positive whole number.\n"
 )
@@ -173,6 +175,45 @@ def test_read_without_a_record_exits_1(writer, planted):
     assert {p.name: p.read_text() for p in folder.iterdir()} == before
 
 
+def test_list_prints_only_the_stages_own_targets(writer):
+    script, folder = writer
+    for stage, target in (
+        ("copy", "web"),
+        ("copy", "mail-2"),
+        ("copy-old", "hub"),
+        ("prune", "hub"),
+    ):
+        (folder / f"backup-{stage}-{target}.prom").write_text(
+            metric(stage, target, 1, 93600)
+        )
+    before = {p.name: p.read_text() for p in folder.iterdir()}
+    result = run(script, "--list", "copy")
+    assert (result.returncode, result.stdout, result.stderr) == (0, "mail-2\nweb\n", "")
+    assert {p.name: p.read_text() for p in folder.iterdir()} == before
+
+
+def test_list_of_a_stage_without_records_prints_nothing(writer):
+    script, folder = writer
+    result = run(script, "--list", "copy")
+    assert (result.returncode, result.stdout, result.stderr) == (0, "", "")
+    assert list(folder.iterdir()) == []
+
+
+def test_remove_deletes_only_the_named_success(writer):
+    script, folder = writer
+    for stage, target in (("copy", "web"), ("copy", "mail"), ("prune", "web")):
+        (folder / f"backup-{stage}-{target}.prom").write_text(
+            metric(stage, target, 1, 93600)
+        )
+    for answer in ("removed\n", "absent\n"):
+        result = run(script, "--remove", "copy", "web")
+        assert (result.returncode, result.stdout, result.stderr) == (0, answer, "")
+        assert {p.name for p in folder.iterdir()} == {
+            "backup-copy-mail.prom",
+            "backup-prune-web.prom",
+        }
+
+
 @pytest.mark.parametrize(
     "args",
     [
@@ -192,6 +233,13 @@ def test_read_without_a_record_exits_1(writer, planted):
         ("--read", "copy"),
         ("--read", "copy", "vaultserv", "extra"),
         ("--read", "Copy", "vaultserv"),
+        ("--list",),
+        ("--list", "copy", "extra"),
+        ("--list", "Copy"),
+        ("--remove", "copy"),
+        ("--remove", "copy", "vaultserv", "extra"),
+        ("--remove", "Copy", "vaultserv"),
+        ("--remove", "copy", "../vaultserv"),
     ],
 )
 def test_invalid_arguments_leave_no_file(writer, args):
@@ -205,7 +253,12 @@ def test_a_missing_folder_fails_and_creates_nothing(tmp_path):
     folder = tmp_path / "missing text files"
     script = tmp_path / "backup-success"
     render(script, folder)
-    for args in (("copy", "vaultserv", "93600"), ("--read", "copy", "vaultserv")):
+    for args in (
+        ("copy", "vaultserv", "93600"),
+        ("--read", "copy", "vaultserv"),
+        ("--list", "copy"),
+        ("--remove", "copy", "vaultserv"),
+    ):
         result = run(script, *args)
         assert (result.returncode, result.stdout, result.stderr) == (
             1,

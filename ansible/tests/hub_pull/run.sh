@@ -482,6 +482,12 @@ pull_play "$work/check-tar.log" --check "${tar_vars[@]}" ||
 [[ $(task_status "$work/check-tar.log" 'Hub export | Write the export script') == changed ]] ||
   fail 'check mode must report the switch to the tar script'
 [[ $(tail -n 1 /usr/local/libexec/hub-export) == *'redis-cli --rdb -' ]] || fail 'check mode rewrote the script'
+# The tar run's list holds testmail alone, so testweb has left it.
+grep -Fxq '    "msg": "Would remove hub-pull@testweb.timer and the pull success of testweb"' "$work/check-tar.log" ||
+  fail 'check mode must name the dropped pull'
+[[ $(grep -c '"msg": "Would remove ' "$work/check-tar.log") == 1 ]] || fail 'check mode must name only the dropped pull'
+[[ $(systemctl show hub-pull@testweb.timer -p UnitFileState --value) == enabled ]] || fail "check mode must keep testweb's timer"
+read_record pull testweb >/dev/null || fail "check mode must keep testweb's success"
 pull_play "$work/tar.log" "${tar_vars[@]}" || { tail -35 "$work/tar.log" >&2; fail 'the tar run must pass'; }
 require_recap '[0-9]+' "$work/tar.log"
 last_line=$(tail -n 1 /usr/local/libexec/hub-export)
@@ -507,11 +513,14 @@ members=$(tar -tf - <"$work/mail.tar")
 expected_members=$'etc/hub-export-test/\netc/hub-export-test/main.cf\nroot/.hub-export-test/\nroot/.hub-export-test/token.ini'
 [[ $members == "$expected_members" ]] || fail "the tar snapshot's members are wrong: $members"
 [[ $(tar -xOf - etc/hub-export-test/main.cf <"$work/mail.tar") == probe ]] || fail 'the tar snapshot must hold main.cf intact'
-for machine in testweb testmail; do
-  [[ $(systemctl show "hub-pull@$machine.timer" -p UnitFileState --value) == enabled ]] ||
-    fail "hub-pull@$machine.timer must be enabled"
-done
+[[ $(systemctl show hub-pull@testmail.timer -p UnitFileState --value) == enabled ]] ||
+  fail 'hub-pull@testmail.timer must be enabled'
 printf 'PASS a pull of the tar export takes a snapshot of its files\n'
+
+[[ $(systemctl show hub-pull@testweb.timer -p ActiveState --value) == inactive ]] || fail "the tar run must stop testweb's timer"
+[[ ! -e /etc/systemd/system/timers.target.wants/hub-pull@testweb.timer ]] || fail "the tar run must disable testweb's timer"
+[[ $(ls -A "$textfile") == backup-pull-testmail.prom ]] || fail "the tar run must remove only testweb's success"
+printf 'PASS a machine that leaves the list loses its pull timer and success\n'
 
 # A missing tar path fails the export, and with it the pull, with no snapshot or retry.
 rm -rf --one-file-system -- /root/.hub-export-test
@@ -550,5 +559,31 @@ for machine in testweb testmail; do
 done
 require_record pull testdb "$started" 93600
 printf 'PASS three machines: only the middle one has its first pull reported and recorded\n'
+
+# An emptied list is refused by name, before the role writes a file.
+conf_sum=$(sha256sum "$known_hosts")
+records=$(ls -A "$textfile")
+pull_play "$work/empty-list.log" -e '{"hub_pull_machines": []}' && fail 'an emptied list must fail while pulls remain'
+assert_failure_message "$work/empty-list.log" 'The list is empty, and hub-pull still runs for testdb, testmail, testweb'
+[[ $(sha256sum "$known_hosts") == "$conf_sum" ]] || fail 'the refused list must leave known_hosts alone'
+[[ $(ls -A "$textfile") == "$records" ]] || fail 'the refused list must keep every success'
+[[ $(systemctl show hub-pull@testmail.timer -p UnitFileState --value) == enabled ]] || fail "the refused list must keep testmail's timer"
+printf 'PASS an emptied list is refused before any change\n'
+
+# Back to testweb alone, with the same wrong password. testmail has a timer, a success and a failed
+# wrapper, testdb only a success, and testold only a timer. All go before testweb's failed check stops the play.
+systemctl enable --now hub-pull@testold.timer
+[[ $(systemctl show hub-pull@testmail.service -p ActiveState --value) == failed ]] || fail "testmail's wrapper must have failed before the drop"
+TEST_RESTIC_PASSWORD=$(python3 -c 'import secrets; print(secrets.token_hex(24))') \
+  pull_play "$work/drop-three.log" && fail 'a wrong restic password must fail the play that drops three machines'
+[[ $(task_status "$work/drop-three.log" 'Hub pull | Require an available or absent repository for testweb') == fatal ]] ||
+  { tail -35 "$work/drop-three.log" >&2; fail "testweb's repository check must stop the play that drops three machines"; }
+for machine in testmail testold; do
+  [[ $(systemctl show "hub-pull@$machine.timer" -p ActiveState --value) == inactive ]] || fail "the drop must stop $machine's timer"
+  [[ ! -e /etc/systemd/system/timers.target.wants/hub-pull@$machine.timer ]] || fail "the drop must disable $machine's timer"
+done
+[[ $(systemctl show hub-pull@testmail.service -p ActiveState --value) == inactive ]] || fail "the drop must clear testmail's failed wrapper"
+[[ $(ls -A "$textfile") == backup-pull-testweb.prom ]] || fail "the drop must remove testmail's and testdb's successes only"
+printf 'PASS dropped machines are removed even when a kept machine fails its check\n'
 
 printf 'hub_pull driver: all cases passed\n'

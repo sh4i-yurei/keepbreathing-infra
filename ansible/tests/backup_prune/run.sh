@@ -563,4 +563,39 @@ for stage in check prune; do
 done
 printf 'PASS a check and a prune replace a leftover container and leave none\n'
 
+# Dropping otherhost removes its prune and its check, and leaves b2_copy's own stage alone.
+only_testhost=(-e '{"b2_buckets": [{"machine": "testhost", "name": "b2prune-locked"}]}')
+read_time copy otherhost >/dev/null || fail 'otherhost must have a copy success before the drop'
+prune_play "$work/check-drop.log" --check "${only_testhost[@]}" ||
+  { tail -35 "$work/check-drop.log" >&2; fail 'the drop rehearsal must pass'; }
+for stage in prune check; do
+  grep -Fxq "    \"msg\": \"Would remove backup-$stage@otherhost.timer and the $stage success of otherhost\"" "$work/check-drop.log" ||
+    fail "the rehearsal must name the dropped $stage"
+  [[ $(systemctl show "backup-$stage@otherhost.timer" -p UnitFileState --value) == enabled ]] ||
+    fail "the rehearsal must keep otherhost's $stage timer"
+  read_time "$stage" otherhost >/dev/null || fail "the rehearsal must keep otherhost's $stage success"
+done
+[[ $(grep -c '"msg": "Would remove ' "$work/check-drop.log") == 2 ]] || fail 'the rehearsal must name only two stages'
+# A wrong hub password stops the play at testhost's preview, after both of otherhost's stages are gone.
+printf 'wrong password\n' >"$hub_password"
+if prune_play "$work/drop.log" "${only_testhost[@]}"; then fail 'a wrong hub password must fail the play that drops otherhost'; fi
+cp "$work/correct-hub-password" "$hub_password"
+grep -Fq 'Read-only prune preview failed for testhost on the hub: ' "$work/drop.log" ||
+  { tail -35 "$work/drop.log" >&2; fail "testhost's preview must stop the play that drops otherhost"; }
+for stage in prune check; do
+  [[ $(systemctl show "backup-$stage@otherhost.timer" -p ActiveState --value) == inactive ]] ||
+    fail "the drop must stop otherhost's $stage timer"
+  [[ ! -e /etc/systemd/system/timers.target.wants/backup-$stage@otherhost.timer ]] ||
+    fail "the drop must disable otherhost's $stage timer"
+  [[ ! -e $textfile/backup-$stage-otherhost.prom ]] || fail "the drop must remove otherhost's $stage success"
+  [[ $(systemctl show "backup-$stage@testhost.timer" -p UnitFileState --value) == enabled ]] ||
+    fail "the drop must keep testhost's $stage timer"
+  read_time "$stage" testhost >/dev/null || fail "the drop must keep testhost's $stage success"
+done
+[[ $(systemctl show b2-copy@otherhost.timer -p UnitFileState --value) == enabled ]] || fail "the drop must keep b2_copy's timer"
+read_time copy otherhost >/dev/null || fail "the drop must keep b2_copy's success"
+prune_play "$work/drop-again.log" "${only_testhost[@]}" || fail 'a second play after the drop must pass'
+require_recap 0 "$work/drop-again.log"
+printf 'PASS a machine that leaves the list loses its prune and check, and keeps its copy\n'
+
 printf 'backup-prune driver: all cases passed\n'

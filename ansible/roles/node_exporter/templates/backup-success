@@ -10,6 +10,8 @@ usage() {
     printf '%s\n' \
         'usage: backup-success [--if-absent] STAGE TARGET MAX_AGE_SECONDS' \
         '       backup-success --read STAGE TARGET' \
+        '       backup-success --list STAGE' \
+        '       backup-success --remove STAGE TARGET' \
         'STAGE and TARGET are lower-case letters, digits and hyphens, starting with a letter or a' \
         'digit, and MAX_AGE_SECONDS is a positive whole number.' >&2
     exit 2
@@ -19,40 +21,72 @@ name_ok() {
     [[ $1 =~ ^[a-z0-9][a-z0-9-]*$ ]]
 }
 
+# Print the time FILE records for a stage and target, or fail when it records none.
+recorded_time() {
+    local file=$1 labels="stage=\"$2\",target=\"$3\"" name value
+    [[ -f $file ]] || return 1
+    while read -r name value; do
+        if [[ $name == "backup_last_success_timestamp_seconds{$labels}" ]]; then
+            printf '%s\n' "$value"
+            return 0
+        fi
+    done <"$file"
+    return 1
+}
+
 mode=write
 case ${1:-} in
     --if-absent) mode=if-absent; shift ;;
     --read) mode=read; shift ;;
+    --list) mode=list; shift ;;
+    --remove) mode=remove; shift ;;
 esac
 
-if [[ $mode == read ]]; then
+if [[ $mode == list ]]; then
+    [[ $# -eq 1 ]] || usage
+elif [[ $mode == read || $mode == remove ]]; then
     [[ $# -eq 2 ]] || usage
 else
     [[ $# -eq 3 ]] || usage
     [[ $3 =~ ^[1-9][0-9]*$ ]] || usage
 fi
 name_ok "$1" || usage
-name_ok "$2" || usage
+[[ $mode == list ]] || name_ok "$2" || usage
 if [[ ! -d $folder ]]; then
     printf 'backup-success: %s is not a folder\n' "$folder" >&2
     exit 1
 fi
 stage=$1
+
+# A file's name can't say where the stage ends and the target starts, so the labels inside decide.
+if [[ $mode == list ]]; then
+    prefix="$folder/backup-$stage-"
+    for file in "$prefix"*.prom; do
+        target=${file#"$prefix"}
+        target=${target%.prom}
+        if recorded_time "$file" "$stage" "$target" >/dev/null; then printf '%s\n' "$target"; fi
+    done
+    exit 0
+fi
+
 target=$2
 destination="$folder/backup-$stage-$target.prom"
 labels="stage=\"$stage\",target=\"$target\""
 
 if [[ $mode == read ]]; then
-    if [[ -f $destination ]]; then
-        while read -r name value; do
-            if [[ $name == "backup_last_success_timestamp_seconds{$labels}" ]]; then
-                printf '%s\n' "$value"
-                exit 0
-            fi
-        done <"$destination"
-    fi
+    if recorded_time "$destination" "$stage" "$target"; then exit 0; fi
     printf 'backup-success: no success recorded for %s %s\n' "$stage" "$target" >&2
     exit 1
+fi
+
+if [[ $mode == remove ]]; then
+    if [[ ! -e $destination ]]; then
+        echo absent
+        exit 0
+    fi
+    rm -- "$destination"
+    echo removed
+    exit 0
 fi
 
 if [[ $mode == if-absent && -e $destination ]]; then

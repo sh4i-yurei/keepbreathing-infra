@@ -39,10 +39,12 @@ apart.
 8. Installs `/usr/local/libexec/backup-success`, which writes a backup stage's last-success time
    and maximum age into the textfile folder. `backup-success STAGE TARGET MAX_AGE_SECONDS` writes
    a file and prints `wrote`; `--if-absent` keeps an existing file and prints `kept`, or writes
-   a missing one; `--read STAGE TARGET` prints the recorded time. A successful call exits 0, an
-   unrecorded stage or missing folder exits 1 with its message, and invalid arguments exit 2 with
-   usage text. The `backup-success` `tasks_from` entry point installs only this writer for backup
-   roles' test drivers.
+   a missing one; `--read STAGE TARGET` prints the recorded time. `--list STAGE` prints the stage's
+   recorded targets, and `--remove STAGE TARGET` deletes one and prints `removed`, or `absent` when
+   there was none. A successful call exits 0, reading an unrecorded stage or finding the folder
+   missing exits 1 with its message, and invalid arguments exit 2 with usage text. The
+   `backup-success` `tasks_from` entry point installs only this writer for backup roles' test
+   drivers.
 9. Starts it and enables it at boot, then checks it: the metrics page answers with the pinned
    version, using the password and checking the certificate when those are on; a request without
    the password gets `401`; plain HTTP is refused; each explicitly enabled collector returns a

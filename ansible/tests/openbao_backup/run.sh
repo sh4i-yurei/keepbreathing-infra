@@ -633,4 +633,34 @@ rm /etc/systemd/system/openbao-backup.service.d/packs.conf
 systemctl daemon-reload
 printf 'case 13: an unreadable snapshot fails the stream and nothing is left\n'
 
+# Case 22: the stage removed. Its system units and success go, and the account's own files stay.
+[[ -e $record ]] || fail 'case 22 must start with a recorded success'
+play role --check -e openbao_backup_state=absent
+grep -Fxq '    "msg": "Would remove the openbao success of localhost"' "$last_play_log" \
+  || fail 'case 22 must name the success the rehearsal would remove'
+for file in "${files[@]}" "$record"; do [[ -e $file ]] || fail "case 22's rehearsal must keep $file"; done
+[[ $(systemctl is-active openbao-backup.timer) == active ]] || fail "case 22's rehearsal must keep the timer active"
+cat > /etc/systemd/system/openbao-backup.service.d/failed.conf <<'EOF'
+[Service]
+ExecStart=
+ExecStart=/usr/bin/false
+EOF
+systemctl daemon-reload
+if systemctl start openbao-backup.service; then fail 'case 22 must start with a failed wrapper'; fi
+rm /etc/systemd/system/openbao-backup.service.d/failed.conf
+systemctl daemon-reload
+play role -e openbao_backup_state=absent
+for file in /etc/systemd/system/openbao-backup.service /etc/systemd/system/openbao-backup.timer \
+  /etc/systemd/system/timers.target.wants/openbao-backup.timer "$record"; do
+  [[ ! -e $file && ! -L $file ]] || fail "case 22 must remove $file"
+done
+[[ $(systemctl show openbao-backup.timer -p LoadState --value) == not-found ]] || fail 'case 22 must unload the timer'
+[[ $(systemctl show openbao-backup.service -p ActiveState --value) == inactive ]] || fail "case 22 must clear the wrapper's failure"
+for file in "$env_file" "$home/.config/openbao-backup/snapshot.sh" "$user_unit"; do
+  [[ -e $file ]] || fail "case 22 must keep $file"
+done
+play role -e openbao_backup_state=absent
+grep -Eq 'localhost[[:space:]]+:.*changed=0' "$last_play_log" || fail 'case 22: a second absent play must change nothing'
+printf 'case 22: absent removes the timer, the wrapper and the success\n'
+
 printf 'openbao_backup driver: all cases passed\n'

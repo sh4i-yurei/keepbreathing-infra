@@ -437,4 +437,53 @@ as_bs podman container exists b2-copy-testhost || rc=$?
 [[ $rc == 1 ]] || fail "the copy must leave no container with its name, got $rc"
 printf 'PASS a copy replaces a leftover container and leaves none\n'
 
+# Dropping otherhost from the list. A rehearsal, an old writer and an emptied list change nothing first.
+only_testhost=(-e '{"b2_buckets": [{"machine": "testhost", "name": "b2copy-locked"}]}')
+other_password=/home/bstest/.config/b2-copy/otherhost/hub-password
+as_bs test -f "$other_password" || fail "otherhost's password file must exist before the drop"
+require_otherhost() {
+  [[ $(systemctl show b2-copy@otherhost.timer -p UnitFileState --value) == enabled ]] || fail "$1 must keep otherhost's timer"
+  [[ $(systemctl show b2-copy@otherhost.timer -p ActiveState --value) == active ]] || fail "$1 must keep otherhost's timer active"
+  read_time copy otherhost >/dev/null || fail "$1 must keep otherhost's success"
+}
+play "$work/check-drop.log" --check "${only_testhost[@]}"
+grep -Fxq '    "msg": "Would remove b2-copy@otherhost.timer and the copy success of otherhost"' "$work/check-drop.log" ||
+  fail 'the rehearsal must name the dropped copy'
+[[ $(grep -c '"msg": "Would remove ' "$work/check-drop.log") == 1 ]] || fail 'the rehearsal must name only the dropped copy'
+require_otherhost 'the rehearsal'
+cp -p "$writer" "$work/current-writer"
+printf '#!/bin/sh\nexit 2\n' >"$writer"
+if ansible-playbook -i localhost, tests/b2_copy/copy.yml "${only_testhost[@]}" >"$work/old-writer.log" 2>&1; then
+  fail 'a writer that cannot list must fail the play'
+fi
+cat "$work/current-writer" >"$writer"
+grep -Fq 'is missing or too old to list a stage; apply node_exporter first.' "$work/old-writer.log" ||
+  { tail -35 "$work/old-writer.log"; fail 'a writer that cannot list must be named'; }
+require_otherhost 'the old writer'
+if ansible-playbook -i localhost, tests/b2_copy/copy.yml -e '{"b2_buckets": []}' >"$work/empty-list.log" 2>&1; then
+  fail 'an emptied list must fail while copies remain'
+fi
+grep -Fq 'The list is empty, and b2-copy still runs for otherhost, testhost' "$work/empty-list.log" ||
+  { tail -35 "$work/empty-list.log"; fail 'the emptied list must be refused by name'; }
+require_otherhost 'the refused list'
+# A wrong B2 password stops the play at testhost's copy, after otherhost is gone.
+correct_password=$TEST_B2_PASSWORD
+export TEST_B2_PASSWORD=$(python3 -c 'import secrets; print(secrets.token_hex(24))')
+if ansible-playbook -i localhost, tests/b2_copy/copy.yml "${only_testhost[@]}" >"$work/drop.log" 2>&1; then
+  fail 'a wrong B2 password must fail the play that drops otherhost'
+fi
+export TEST_B2_PASSWORD=$correct_password
+grep -Fq 'wrong password or no key found' "$work/drop.log" ||
+  { tail -35 "$work/drop.log"; fail "testhost's copy must stop the play that drops otherhost"; }
+[[ $(systemctl show b2-copy@otherhost.timer -p ActiveState --value) == inactive ]] || fail "the drop must stop otherhost's timer"
+[[ ! -e /etc/systemd/system/timers.target.wants/b2-copy@otherhost.timer ]] || fail "the drop must disable otherhost's timer"
+[[ $(ls -A "$textfile") == backup-copy-testhost.prom ]] || fail "the drop must remove only otherhost's success"
+[[ $(systemctl show b2-copy@testhost.timer -p UnitFileState --value) == enabled ]] || fail "the drop must keep testhost's timer"
+as_bs test -f "$other_password" || fail "the drop must keep otherhost's password file"
+# This play writes testhost's right password back, so the one after it is the one that changes nothing.
+play "$work/drop-mended.log" "${only_testhost[@]}"
+play "$work/drop-again.log" "${only_testhost[@]}"
+grep -Eq 'localhost[[:space:]]+:.*changed=0' "$work/drop-again.log" || fail 'a repeated play after the drop must change nothing'
+printf 'PASS a machine that leaves the list loses its copy timer and success\n'
+
 printf 'PASS all B2 copy role cases\n'

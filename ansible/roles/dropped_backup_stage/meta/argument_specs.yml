@@ -1,0 +1,33 @@
+---
+argument_specs:
+  main:
+    short_description: Remove a backup stage's timers and successes for machines that left its list
+    options:
+      dropped_backup_stage_unit:
+        type: str
+        required: true
+        description: The systemd template's name without the @, such as b2-copy.
+      dropped_backup_stage_name:
+        type: str
+        required: true
+        description: The stage the unit records its successes as, such as copy.
+      dropped_backup_stage_keep:
+        type: list
+        elements: str
+        required: true
+        description: The machines still in the list.
+  single:
+    short_description: Remove a backup stage that has one timer and one target
+    options:
+      dropped_backup_stage_unit:
+        type: str
+        required: true
+        description: The system units' name without a suffix, such as openbao-backup.
+      dropped_backup_stage_name:
+        type: str
+        required: true
+        description: The stage the unit records its successes as, such as openbao.
+      dropped_backup_stage_target:
+        type: str
+        required: true
+        description: The target the unit records its successes for.

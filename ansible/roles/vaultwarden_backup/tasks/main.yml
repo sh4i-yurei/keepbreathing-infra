@@ -1,4 +1,13 @@
 ---
+- name: Vaultwarden backup | Remove the stage and end the role when it is absent
+  when: vaultwarden_backup_state == 'absent'
+  block:
+    - name: Vaultwarden backup | Remove the stage
+      ansible.builtin.include_tasks: absent.yml
+
+    - name: Vaultwarden backup | End the role
+      ansible.builtin.meta: end_role
+
 - name: Vaultwarden backup | Read the account UID
   ansible.builtin.command:
     argv:

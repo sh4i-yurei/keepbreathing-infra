@@ -1,4 +1,5 @@
 ---
+vaultwarden_backup_state: present
 vaultwarden_backup_restic_image: "{{ restic_image }}"
 vaultwarden_backup_schedule: "*-*-* 02:30:00"
 vaultwarden_backup_max_age: 93600

@@ -1,0 +1,14 @@
+---
+- name: "Dropped backup stage | List recorded successes of {{ dropped_backup_stage_name }}"
+  ansible.builtin.command:
+    argv: [/usr/local/libexec/backup-success, --list, "{{ dropped_backup_stage_name }}"]
+  register: dropped_backup_stage_records
+  check_mode: false
+  changed_when: false
+  failed_when: dropped_backup_stage_records.rc not in [0, 2]
+
+- name: "Dropped backup stage | Require a success writer that can list a stage"
+  ansible.builtin.assert:
+    that: dropped_backup_stage_records.rc == 0
+    fail_msg: "The backup success writer /usr/local/libexec/backup-success is missing or too old to list a stage; apply node_exporter first."
+    quiet: true

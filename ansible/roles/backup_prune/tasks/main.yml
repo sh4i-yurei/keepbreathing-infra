@@ -30,6 +30,22 @@
     fail_msg: "The backup success writer /usr/local/libexec/backup-success is missing; apply node_exporter first."
     quiet: true
 
+- name: Backup prune | Remove the prunes of machines that left the list
+  ansible.builtin.include_role:
+    name: dropped_backup_stage
+  vars:
+    dropped_backup_stage_unit: backup-prune
+    dropped_backup_stage_name: prune
+    dropped_backup_stage_keep: "{{ b2_buckets | map(attribute='machine') | list }}"
+
+- name: Backup prune | Remove the checks of machines that left the list
+  ansible.builtin.include_role:
+    name: dropped_backup_stage
+  vars:
+    dropped_backup_stage_unit: backup-check
+    dropped_backup_stage_name: check
+    dropped_backup_stage_keep: "{{ b2_buckets | map(attribute='machine') | list }}"
+
 - name: Backup prune | Read account UID
   ansible.builtin.command:
     argv: [id, -u, "{{ backup_prune_user }}"]

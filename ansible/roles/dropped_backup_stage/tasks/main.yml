@@ -1,0 +1,73 @@
+---
+# Stopping the wrapper leaves the account's own run going, so restic is never interrupted, and stops
+# that run from recording a success (Backups decision 76).
+- name: "Dropped backup stage | List the machine's units of {{ dropped_backup_stage_unit }}"
+  ansible.builtin.command:
+    argv: [systemctl, list-units, --all, --plain, --no-legend, --full,
+           "{{ dropped_backup_stage_unit }}@*.timer", "{{ dropped_backup_stage_unit }}@*.service"]
+  register: dropped_backup_stage_units
+  check_mode: false
+  changed_when: false
+
+- name: "Dropped backup stage | Read recorded successes of {{ dropped_backup_stage_name }}"
+  ansible.builtin.import_tasks: records.yml
+
+- name: "Dropped backup stage | Work out which targets left the list"
+  ansible.builtin.set_fact:
+    dropped_backup_stage_targets: >-
+      {{ ((dropped_backup_stage_units.stdout_lines
+           | map('regex_search', '^' ~ dropped_backup_stage_unit ~ '@([^ ]+)\.(?:timer|service) ', '\1')
+           | select | map('first') | list)
+          + dropped_backup_stage_records.stdout_lines) | unique | difference(dropped_backup_stage_keep) | sort }}
+
+- name: "Dropped backup stage | Refuse an empty list while stages remain"
+  ansible.builtin.assert:
+    that: dropped_backup_stage_keep | length > 0 or dropped_backup_stage_targets | length == 0
+    fail_msg: "The list is empty, and {{ dropped_backup_stage_unit }} still runs for {{ dropped_backup_stage_targets | join(', ') }}"
+    quiet: true
+
+- name: "Dropped backup stage | Report what the rehearsal would remove"
+  ansible.builtin.debug:
+    msg: "Would remove {{ dropped_backup_stage_unit }}@{{ item }}.timer and the {{ dropped_backup_stage_name }} success of {{ item }}"
+  loop: "{{ dropped_backup_stage_targets }}"
+  changed_when: true
+  when: ansible_check_mode
+
+- name: "Dropped backup stage | Disable and stop each dropped timer"
+  ansible.builtin.systemd_service:
+    name: "{{ dropped_backup_stage_unit }}@{{ item }}.timer"
+    enabled: false
+    state: stopped
+  loop: "{{ dropped_backup_stage_targets }}"
+  when: not ansible_check_mode
+
+- name: "Dropped backup stage | Stop each dropped wrapper so it can't record a success"
+  ansible.builtin.systemd_service:
+    name: "{{ dropped_backup_stage_unit }}@{{ item }}.service"
+    state: stopped
+  loop: "{{ dropped_backup_stage_targets }}"
+  when: not ansible_check_mode
+
+- name: "Dropped backup stage | Read each dropped wrapper's state"
+  ansible.builtin.command:
+    argv: [systemctl, show, -p, ActiveState, --value, "{{ dropped_backup_stage_unit }}@{{ item }}.service"]
+  loop: "{{ dropped_backup_stage_targets }}"
+  register: dropped_backup_stage_states
+  changed_when: false
+  when: not ansible_check_mode
+
+- name: "Dropped backup stage | Clear each dropped wrapper's failure"
+  ansible.builtin.command:
+    argv: [systemctl, reset-failed, "{{ dropped_backup_stage_unit }}@{{ item.item }}.service"]
+  loop: "{{ dropped_backup_stage_states.results }}"
+  loop_control: {label: "{{ item.item }}"}
+  changed_when: true
+  when: [not ansible_check_mode, item.stdout == 'failed']
+
+- name: "Dropped backup stage | Remove each dropped success"
+  ansible.builtin.command:
+    argv: [/usr/local/libexec/backup-success, --remove, "{{ dropped_backup_stage_name }}", "{{ item }}"]
+  loop: "{{ dropped_backup_stage_targets }}"
+  register: dropped_backup_stage_removed
+  changed_when: dropped_backup_stage_removed.stdout == 'removed'
+  when: not ansible_check_mode

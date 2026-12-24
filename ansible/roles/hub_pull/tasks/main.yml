@@ -23,6 +23,14 @@
     fail_msg: "The backup success writer /usr/local/libexec/backup-success is missing; apply node_exporter first."
     quiet: true
 
+- name: Hub pull | Remove the pulls of machines that left the list
+  ansible.builtin.include_role:
+    name: dropped_backup_stage
+  vars:
+    dropped_backup_stage_unit: hub-pull
+    dropped_backup_stage_name: pull
+    dropped_backup_stage_keep: "{{ hub_pull_machines | map(attribute='machine') | list }}"
+
 - name: Hub pull | Read account UID
   ansible.builtin.command:
     argv: [id, -u, "{{ hub_pull_user }}"]

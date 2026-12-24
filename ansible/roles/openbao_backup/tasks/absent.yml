@@ -1,0 +1,9 @@
+---
+- name: OpenBao backup | Remove the timer, the wrapper and the success
+  ansible.builtin.include_role:
+    name: dropped_backup_stage
+    tasks_from: single
+  vars:
+    dropped_backup_stage_unit: openbao-backup
+    dropped_backup_stage_name: openbao
+    dropped_backup_stage_target: "{{ inventory_hostname }}"

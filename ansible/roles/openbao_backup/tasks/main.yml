@@ -1,4 +1,13 @@
 ---
+- name: OpenBao backup | Remove the stage and end the role when it is absent
+  when: openbao_backup_state == 'absent'
+  block:
+    - name: OpenBao backup | Remove the stage
+      ansible.builtin.include_tasks: absent.yml
+
+    - name: OpenBao backup | End the role
+      ansible.builtin.meta: end_role
+
 - name: OpenBao backup | Require the openbao-snapshot AppRole in the account
   ansible.builtin.assert:
     that: >-

@@ -51,6 +51,14 @@
     fail_msg: "The backup success writer /usr/local/libexec/backup-success is missing; apply node_exporter first."
     quiet: true
 
+- name: B2 copy | Remove the copies of machines that left the list
+  ansible.builtin.include_role:
+    name: dropped_backup_stage
+  vars:
+    dropped_backup_stage_unit: b2-copy
+    dropped_backup_stage_name: copy
+    dropped_backup_stage_keep: "{{ b2_buckets | map(attribute='machine') | list }}"
+
 - name: B2 copy | Read account UID
   ansible.builtin.command:
     argv: [id, -u, "{{ b2_copy_user }}"]

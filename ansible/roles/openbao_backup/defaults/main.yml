@@ -1,4 +1,5 @@
 ---
+openbao_backup_state: present
 openbao_backup_image: "{{ openbao_image }}"
 openbao_backup_restic_image: "{{ restic_image }}"
 openbao_backup_address: "{{ openbao_address }}"

@@ -3,6 +3,10 @@ argument_specs:
   main:
     short_description: Back up an OpenBao snapshot nightly from the backup server's account
     options:
+      openbao_backup_state:
+        type: str
+        choices: [present, absent]
+        description: absent removes the timer, the wrapper and the recorded success, and nothing else.
       openbao_backup_user:
         type: str
         required: true

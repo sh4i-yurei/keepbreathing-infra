@@ -26,6 +26,7 @@ bs_uid=
 vw_uid=
 manager_xdg=
 source tests/lib/undo.sh
+source tests/lib/containers.sh
 image=docker.io/vaultwarden/server@sha256:5d326778c22f063d093d6b0c9c766a28249561632266776f2c93132ab0ad3a80
 restic_image=$(python3 -c 'import yaml; print(yaml.safe_load(open("group_vars/all.yml"))["restic_image"])')
 run_unit=/home/vwtest/.config/systemd/user/vaultwarden-backup-run.service
@@ -416,32 +417,46 @@ play "$work/right-password.log"
 printf 'PASS wrong restic password reports probe error without init\n'
 
 play "$work/timeout-setup.log" -e vaultwarden_backup_timeout=60
+count=$(snapshot_count)
+plant_record backup localhost 1 93600
 as_bs systemctl --user stop backup-server.service
-python3 - "$work/listener-ready" <<'PY' &
-import pathlib, socket, sys, time
-server = socket.socket()
-server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-server.bind(('127.0.0.1', 8082))
-server.listen()
-pathlib.Path(sys.argv[1]).touch()
-while True:
-    connection, _ = server.accept()
-    time.sleep(120)
-    connection.close()
-PY
+python3 tests/lib/hanging_listener.py 8082 "$work/listener-ready" "$work/listener-held" &
 listener=$!
 undo_add 'stop hanging listener' undo_listener
 for ((attempt=0; attempt<40; attempt++)); do [[ -e $work/listener-ready ]] && break; sleep 0.25; done
 [[ -e $work/listener-ready ]] || fail 'hanging listener must start'
+containers=$(container_ids as_vw)
+container_orphan as_vw vaultwarden-backup.service vaultwarden-backup-run.service "$work/listener-held" ||
+  fail 'the backup whose podman is killed must fail with a signal'
+containers_after=$(container_ids as_vw)
+[[ $containers_after == "$containers" ]] || fail 'a backup whose podman is killed must leave no container'
+[[ -z $(find "$TEST_DATA" -maxdepth 1 -name 'db_*.sqlite3' -print -quit) ]] || fail 'a killed backup must delete database copy'
+printf 'PASS a backup whose podman is killed leaves no container or copy\n'
+containers=$(container_ids as_vw)
 if systemctl start vaultwarden-backup.service; then fail 'hanging restic run must time out'; fi
 [[ $(as_vw systemctl --user show vaultwarden-backup-run.service -p Result --value) == timeout ]] || fail 'run unit must report timeout'
 [[ $(systemctl show vaultwarden-backup.service -p Result --value) == exit-code ]] || fail 'system service must report run unit failure'
 [[ $(systemctl is-failed vaultwarden-backup.service) == failed ]] || fail 'system service must be failed after timeout'
 [[ -z $(find "$TEST_DATA" -maxdepth 1 -name 'db_*.sqlite3' -print -quit) ]] || fail 'timeout must delete database copy'
+containers_after=$(container_ids as_vw)
+[[ $containers_after == "$containers" ]] || fail 'a backup that times out must leave no container'
 kill "$listener"
 wait "$listener" || true
 listener=
 as_bs systemctl --user start backup-server.service
 printf 'PASS hanging restic run times out in user unit and cleans copy\n'
+for ((attempt=0; attempt<40; attempt++)); do snapshot_count >/dev/null 2>&1 && break; sleep 0.25; done
+[[ $(snapshot_count) == "$count" ]] || fail 'a backup that ends early must add no snapshot'
+[[ $(read_record backup localhost) == 1 ]] || fail 'a backup that ends early must not record a success'
+
+as_vw podman create --name vaultwarden-backup "$restic_image" version >/dev/null
+started=$(date +%s)
+systemctl start vaultwarden-backup.service || fail 'a backup must run over a leftover container with its name'
+[[ $(snapshot_count) == $((count + 1)) ]] || fail 'the backup over a leftover container must add one snapshot'
+require_record backup localhost "$started" 93600
+rc=0
+as_vw podman container exists vaultwarden-backup || rc=$?
+[[ $rc == 1 ]] || fail "the backup must leave no container with its name, got $rc"
+printf 'PASS a backup replaces a leftover container and leaves none\n'
 
 printf 'PASS all Vaultwarden backup role cases\n'

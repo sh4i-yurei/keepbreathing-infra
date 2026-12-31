@@ -1,0 +1,1 @@
+{{ (openbao_files_set | combine({'address': openbao_files_address, 'folder': '/run/openbao-files/' ~ openbao_files_set.approle})) | to_nice_json }}

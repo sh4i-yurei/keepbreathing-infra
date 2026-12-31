@@ -1,6 +1,37 @@
 ---
 # Runs PostgreSQL 18 with the pgvector extension as a container, for the pipelines' own databases.
 baseline_container_user: keepbreath9
+engineserv_jev_enabled: false
+engineserv_openbao_approles: "{{ ['jev', 'jev-migrate', 'jev-read'] if engineserv_jev_enabled else [] }}"
+openbao_files_address: "{{ openbao_address }}"
+openbao_files_sets: "{{ engineserv_jev_openbao_files_sets if engineserv_jev_enabled else [] }}"
+engineserv_jev_openbao_files_sets:
+  - approle: jev
+    account: keepbreath9
+    container_uid: 10001
+    mapped_uid: 999
+    files:
+      - name: pgpass
+        secret: jev/database-password
+        line: '127.0.0.1:5432:jev:jev_runtime:'
+      - name: typesafe-api-key
+        secret: jev/typesafe-api-key
+  - approle: jev-migrate
+    account: keepbreath9
+    container_uid: 10001
+    mapped_uid: 999
+    files:
+      - name: pgpass
+        secret: jev-migrate/database-password
+        line: '127.0.0.1:5432:jev:jev_migrate:'
+  - approle: jev-read
+    account: keepbreath9
+    container_uid: 10001
+    mapped_uid: 999
+    files:
+      - name: pgpass
+        secret: jev-read/database-password
+        line: '127.0.0.1:5432:jev:jev_read:'
 
 # node_exporter listens on the tailnet address, behind a password from this machine's own vault item,
 # and only the hub's tailnet address may reach it. The tailnet encrypts the traffic, so it serves

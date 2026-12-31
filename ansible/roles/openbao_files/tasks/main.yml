@@ -1,1 +1,302 @@
 ---
+- name: Require safe AppRole names before changing anything
+  ansible.builtin.assert:
+    that: item.approle is match('^[a-z][a-z0-9-]*\\Z')
+    fail_msg: 'openbao_files: {{ item.approle }}: the name is not allowed'
+    quiet: true
+  loop: "{{ openbao_files_sets }}"
+  loop_control:
+    label: "{{ item.approle }}"
+
+- name: Require distinct AppRole names before changing anything
+  ansible.builtin.assert:
+    that: openbao_files_sets | selectattr('approle', 'equalto', item.approle) | list | length == 1
+    fail_msg: 'openbao_files: {{ item.approle }}: is there twice'
+    quiet: true
+  loop: "{{ openbao_files_sets }}"
+  loop_control:
+    label: "{{ item.approle }}"
+
+- name: Require every set to have files and valid uid mapping numbers
+  ansible.builtin.assert:
+    that:
+      - item.files | length > 0
+      - item.container_uid is integer and item.container_uid is not boolean and item.container_uid >= 0 and item.container_uid <= 65535
+      - item.mapped_uid is integer and item.mapped_uid is not boolean and item.mapped_uid >= 0 and item.mapped_uid <= 65535
+      - item.container_uid >= item.mapped_uid
+    fail_msg: >-
+      openbao_files: {{ item.approle }}: {{ 'has no files' if item.files | length == 0
+      else 'container_uid is not a uid' if item.container_uid is not integer
+      or item.container_uid is boolean or item.container_uid < 0 or item.container_uid > 65535
+      else 'mapped_uid is not a uid' if item.mapped_uid is not integer
+      or item.mapped_uid is boolean or item.mapped_uid < 0 or item.mapped_uid > 65535
+      else 'container_uid is below mapped_uid' }}
+    quiet: true
+  loop: "{{ openbao_files_sets }}"
+  loop_control:
+    label: "{{ item.approle }}"
+
+- name: Require safe file names
+  ansible.builtin.assert:
+    that: item.1.name is match('^[a-z][a-z0-9-]*\\Z')
+    fail_msg: 'openbao_files: {{ item.0.approle }}: file {{ item.1.name }} is not allowed'
+    quiet: true
+  loop: "{{ openbao_files_sets | subelements('files') }}"
+  loop_control:
+    label: "{{ item.0.approle }}/{{ item.1.name }}"
+
+- name: Require distinct file names in each set
+  ansible.builtin.assert:
+    that: item.0.files | selectattr('name', 'equalto', item.1.name) | list | length == 1
+    fail_msg: 'openbao_files: {{ item.0.approle }}: file {{ item.1.name }} is there twice'
+    quiet: true
+  loop: "{{ openbao_files_sets | subelements('files') }}"
+  loop_control:
+    label: "{{ item.0.approle }}/{{ item.1.name }}"
+
+- name: Require one-level safe secret paths
+  ansible.builtin.assert:
+    that: item.1.secret is match('^[a-z][a-z0-9-]*/[a-z][a-z0-9-]*\\Z')
+    fail_msg: 'openbao_files: {{ item.0.approle }}: secret {{ item.1.secret }} is not allowed'
+    quiet: true
+  loop: "{{ openbao_files_sets | subelements('files') }}"
+  loop_control:
+    label: "{{ item.0.approle }}/{{ item.1.name }}"
+
+- name: Make the secret-file configuration folder
+  ansible.builtin.file:
+    path: /etc/openbao-files
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+  when: openbao_files_sets | length > 0
+
+- name: Install the secret-file fetcher
+  ansible.builtin.copy:
+    src: openbao-files.py
+    dest: /usr/local/libexec/openbao-files
+    owner: root
+    group: root
+    mode: '0755'
+  register: openbao_files_program
+  when: openbao_files_sets | length > 0
+
+- name: Write each AppRole's public file map
+  ansible.builtin.template:
+    src: set.json.j2
+    dest: "/etc/openbao-files/{{ openbao_files_set.approle }}.json"
+    owner: root
+    group: root
+    mode: '0644'
+  loop: "{{ openbao_files_sets }}"
+  loop_control:
+    loop_var: openbao_files_set
+    label: "{{ openbao_files_set.approle }}"
+  register: openbao_files_configs
+
+- name: Write the boot-time runtime folders
+  ansible.builtin.template:
+    src: tmpfiles.conf.j2
+    dest: /etc/tmpfiles.d/openbao-files.conf
+    owner: root
+    group: root
+    mode: '0644'
+  when: openbao_files_sets | length > 0
+
+- name: Make the runtime parent folder
+  ansible.builtin.file:
+    path: /run/openbao-files
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+  when: openbao_files_sets | length > 0
+
+- name: Make each AppRole's private runtime folder
+  ansible.builtin.file:
+    path: "/run/openbao-files/{{ item.approle }}"
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+  loop: "{{ openbao_files_sets }}"
+  loop_control:
+    label: "{{ item.approle }}"
+
+- name: Install each AppRole's fetch unit
+  ansible.builtin.template:
+    src: openbao-files.service.j2
+    dest: "/etc/systemd/system/openbao-files-{{ openbao_files_set.approle }}.service"
+    owner: root
+    group: root
+    mode: '0644'
+  loop: "{{ openbao_files_sets }}"
+  loop_control:
+    loop_var: openbao_files_set
+    label: "{{ openbao_files_set.approle }}"
+  register: openbao_files_units
+
+- name: Reload systemd for changed fetch units
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  when: openbao_files_units is changed and not ansible_check_mode
+
+- name: Enable each fetch unit
+  ansible.builtin.systemd_service:
+    name: "openbao-files-{{ item.approle }}.service"
+    enabled: true
+  loop: "{{ openbao_files_sets }}"
+  loop_control:
+    label: "{{ item.approle }}"
+  when: not ansible_check_mode
+
+- name: See whether the fetcher is installed
+  ansible.builtin.stat:
+    path: /usr/local/libexec/openbao-files
+  register: openbao_files_installed
+  when: openbao_files_sets | length > 0
+
+- name: Check the current files without reading their values
+  ansible.builtin.command:
+    argv:
+      - /usr/local/libexec/openbao-files
+      - check
+      - "/etc/openbao-files/{{ item.approle }}.json"
+  check_mode: false
+  changed_when: false
+  failed_when: false
+  when: openbao_files_installed.stat.exists | default(false)
+  loop: "{{ openbao_files_sets }}"
+  loop_control:
+    label: "{{ item.approle }}"
+  register: openbao_files_checks
+
+- name: Read the previous fetch result and start time
+  ansible.builtin.command:
+    argv:
+      - systemctl
+      - show
+      - -p
+      - ActiveState,Result,ExecMainStartTimestampMonotonic
+      - "openbao-files-{{ item.approle }}.service"
+  changed_when: false
+  check_mode: false
+  when: not ansible_check_mode
+  loop: "{{ openbao_files_sets }}"
+  loop_control:
+    label: "{{ item.approle }}"
+  register: openbao_files_before
+
+- name: Record which AppRoles need a new fetch
+  ansible.builtin.set_fact:
+    openbao_files_start: >-
+      {{ (openbao_files_start | default([])) + [
+        (openbao_files_program.changed | default(false))
+        or (openbao_files_configs.results[set_index].changed | default(false))
+        or (openbao_files_units.results[set_index].changed | default(false))
+        or (openbao_files_checks.results[set_index].rc | default(1)) != 0
+        or (not ansible_check_mode and
+            ('ActiveState=inactive' not in openbao_files_before.results[set_index].stdout_lines
+             or 'Result=success' not in openbao_files_before.results[set_index].stdout_lines
+             or 'ExecMainStartTimestampMonotonic=0' in openbao_files_before.results[set_index].stdout_lines))
+      ] }}
+  loop: "{{ openbao_files_sets }}"
+  loop_control:
+    index_var: set_index
+    label: "{{ item.approle }}"
+
+- name: Name fetches that a dry run would start
+  ansible.builtin.debug:
+    msg: "Would start openbao-files-{{ item.approle }}.service"
+  changed_when: true
+  when: ansible_check_mode and openbao_files_start[set_index]
+  loop: "{{ openbao_files_sets }}"
+  loop_control:
+    index_var: set_index
+    label: "{{ item.approle }}"
+
+- name: Start each required fetch without waiting for a failed start command
+  ansible.builtin.command:
+    argv:
+      - systemctl
+      - restart
+      - --no-block
+      - "openbao-files-{{ item.approle }}.service"
+  changed_when: true
+  when: not ansible_check_mode and openbao_files_start[set_index]
+  loop: "{{ openbao_files_sets }}"
+  loop_control:
+    index_var: set_index
+    label: "{{ item.approle }}"
+
+- name: Wait for this fetch to finish well
+  ansible.builtin.command:
+    argv:
+      - systemctl
+      - show
+      - -p
+      - ActiveState,Result,ExecMainStartTimestampMonotonic
+      - "openbao-files-{{ item.approle }}.service"
+  changed_when: false
+  failed_when: false
+  register: openbao_files_wait
+  until: >-
+    'ActiveState=inactive' in openbao_files_wait.stdout_lines
+    and 'Result=success' in openbao_files_wait.stdout_lines
+    and ('ExecMainStartTimestampMonotonic=' ~ (openbao_files_before.results[set_index].stdout
+      | regex_search('ExecMainStartTimestampMonotonic=[0-9]+') | regex_replace('^.*=', '')))
+      not in openbao_files_wait.stdout_lines
+  retries: 30
+  delay: 2
+  when: not ansible_check_mode and openbao_files_start[set_index]
+  loop: "{{ openbao_files_sets }}"
+  loop_control:
+    index_var: set_index
+    label: "{{ item.approle }}"
+
+- name: Require each new fetch to have succeeded
+  ansible.builtin.assert:
+    that:
+      - "'ActiveState=inactive' in openbao_files_wait.results[set_index].stdout_lines"
+      - "'Result=success' in openbao_files_wait.results[set_index].stdout_lines"
+      - >-
+        ('ExecMainStartTimestampMonotonic=' ~ (openbao_files_before.results[set_index].stdout
+        | regex_search('ExecMainStartTimestampMonotonic=[0-9]+') | regex_replace('^.*=', '')))
+        not in openbao_files_wait.results[set_index].stdout_lines
+    fail_msg: >-
+      openbao_files: {{ item.approle }}: the secrets did not arrive; see journalctl -u openbao-files-{{ item.approle }}.service
+    quiet: true
+  when: not ansible_check_mode and openbao_files_start[set_index]
+  loop: "{{ openbao_files_sets }}"
+  loop_control:
+    index_var: set_index
+    label: "{{ item.approle }}"
+
+- name: Check each newly fetched file again
+  ansible.builtin.command:
+    argv:
+      - /usr/local/libexec/openbao-files
+      - check
+      - "/etc/openbao-files/{{ item.approle }}.json"
+  changed_when: false
+  failed_when: false
+  when: not ansible_check_mode and openbao_files_start[set_index]
+  loop: "{{ openbao_files_sets }}"
+  loop_control:
+    index_var: set_index
+    label: "{{ item.approle }}"
+  register: openbao_files_after
+
+- name: Require the new private files to pass their check
+  ansible.builtin.assert:
+    that: openbao_files_after.results[set_index].rc == 0
+    fail_msg: >-
+      openbao_files: {{ item.approle }}: {{ openbao_files_after.results[set_index].stdout
+      | regex_replace('^openbao-files: [^:]+: ', '') }}
+    quiet: true
+  when: not ansible_check_mode and openbao_files_start[set_index]
+  loop: "{{ openbao_files_sets }}"
+  loop_control:
+    index_var: set_index
+    label: "{{ item.approle }}"

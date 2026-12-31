@@ -4,6 +4,7 @@ import io
 import json
 import os
 from contextlib import redirect_stdout
+from http.client import IncompleteRead
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -81,7 +82,10 @@ def invoke(case, action="fetch"):
     output = io.StringIO()
     with redirect_stdout(output):
         status = program.main(action, str(case.cfg))
-    assert len(output.getvalue().splitlines()) == 1
+    if action == "fetch" or status != 0:
+        assert len(output.getvalue().splitlines()) == 1
+    else:
+        assert output.getvalue() == ""
     for private in ("role-private", "id-private", "token-private", *VALUES.values()):
         assert private not in output.getvalue()
     return status, output.getvalue().strip()
@@ -298,9 +302,9 @@ def test_f9_private_creation_and_order(case, monkeypatch):
         "label",
         "owner",
         "label",
-        "rename",
         "owner",
         "label",
+        "rename",
         "rename",
     ]
     calls.clear()
@@ -322,6 +326,11 @@ def test_f10_check_without_opening_secret(case, monkeypatch, damage, reason):
     http(monkeypatch)
     assert invoke(case)[0] == 0
     assert (case.folder / "typesafe-api-key").is_file()
+    monkeypatch.setattr(
+        program,
+        "file_status",
+        lambda path: SimpleNamespace(st_mode=os.lstat(path).st_mode, st_uid=599824),
+    )
     assert invoke(case, "check")[0] == 0
     target = case.folder / "typesafe-api-key"
     if damage == "missing":
@@ -330,9 +339,85 @@ def test_f10_check_without_opening_secret(case, monkeypatch, damage, reason):
         target.unlink()
         target.symlink_to(case.folder / "pgpass")
     elif damage == "owner":
-        monkeypatch.setattr(program, "account_uid", lambda _: 9999, raising=False)
+        monkeypatch.setattr(
+            program,
+            "file_status",
+            lambda path: SimpleNamespace(
+                st_mode=os.lstat(path).st_mode,
+                st_uid=123 if path.name == "typesafe-api-key" else 599824,
+            ),
+        )
     else:
         target.chmod(0o440)
-    with patch.object(Path, "open", side_effect=AssertionError("opened a secret")):
+    real_open = Path.open
+
+    def guarded_open(path, *args, **kwargs):
+        if path.parent == case.folder:
+            raise AssertionError("opened a secret")
+        return real_open(path, *args, **kwargs)
+
+    with patch.object(Path, "open", guarded_open):
         rc, output = invoke(case, "check")
     assert rc == 1 and f"typesafe-api-key {reason}" in output
+
+
+def test_f7_removes_a_stray_folder_and_keeps_the_new_files(case, monkeypatch):
+    (case.folder / "pgpass").write_text("old\n")
+    (case.folder / "typesafe-api-key").write_text("old\n")
+    (case.folder / "stray").mkdir()
+    (case.folder / "stray" / "inside").write_text("stale")
+    http(monkeypatch)
+    assert invoke(case) == (0, "openbao-files: jev: 2 files written")
+    assert sorted(p.name for p in case.folder.iterdir()) == [
+        "pgpass",
+        "typesafe-api-key",
+    ]
+    assert (case.folder / "typesafe-api-key").read_text() == "key-private\n"
+
+
+def test_a_failed_cleanup_keeps_the_new_files(case, monkeypatch):
+    (case.folder / "pgpass").write_text("old\n")
+    (case.folder / "typesafe-api-key").write_text("old\n")
+    (case.folder / "obsolete").write_text("stale")
+    real_unlink = Path.unlink
+
+    def refused(path, *args, **kwargs):
+        if path.name == "obsolete":
+            raise PermissionError("private detail")
+        return real_unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", refused)
+    http(monkeypatch)
+    assert invoke(case)[0] == 1
+    assert (case.folder / "typesafe-api-key").read_text() == "key-private\n"
+    assert (case.folder / "pgpass").read_text().endswith("password-private\n")
+
+
+def test_f3_cut_off_answer_revokes_and_keeps_files(case, monkeypatch):
+    (case.folder / "pgpass").write_text("old\n")
+    calls = http(monkeypatch)
+    answer = program.urlopen
+
+    def cut_off(req, timeout):
+        reply = answer(req, timeout)
+        if req.full_url.endswith("jev/typesafe-api-key"):
+
+            def read():
+                raise IncompleteRead(b"partial")
+
+            reply.read = read
+        return reply
+
+    monkeypatch.setattr(program, "urlopen", cut_off)
+    rc, output = invoke(case)
+    assert rc == 1 and "jev/typesafe-api-key" in output
+    assert calls[-1][0] == "auth/token/revoke-self"
+    assert (case.folder / "pgpass").read_text() == "old\n"
+
+
+def test_f6_value_that_cannot_be_written_still_revokes(case, monkeypatch):
+    (case.folder / "pgpass").write_text("old\n")
+    calls = http(monkeypatch, value_overrides={"jev/typesafe-api-key": "bad\ud800"})
+    assert invoke(case)[0] == 1
+    assert calls[-1][0] == "auth/token/revoke-self"
+    assert (case.folder / "pgpass").read_text() == "old\n"

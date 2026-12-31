@@ -1441,6 +1441,8 @@ PY
   files_sets=$work/files-$1.json
 }
 files_tick() { systemctl show -p ExecMainStartTimestampMonotonic --value "openbao-files-$1.service"; }
+# Result reads success while a new try is running, so a good run also has to be over.
+files_ran_well() { [[ $(systemctl show -p ActiveState --value "openbao-files-$1.service") == inactive && $(systemctl show -p Result --value "openbao-files-$1.service") == success ]]; }
 files_owner() {
   local start
   start=$(awk -F: -v account="$1" '$1 == account {print $2; exit}' /etc/subuid)
@@ -1480,14 +1482,14 @@ printf '[Service]\nRestartSec=2\n' >/etc/systemd/system/openbao-files-credtwo.se
 systemctl daemon-reload
 files_variant late
 files_fails missing-secret 'openbao_files: credtwo: the secrets did not arrive; see journalctl -u openbao-files-credtwo.service'
-[[ $(systemctl show -p Result --value openbao-files-credtwo.service) != success ]] || fail 'D4 failed service must still be retrying'
+! files_ran_well credtwo || fail 'D4 failed service must still be retrying'
 printf '127.0.0.1:5432:jev:jev_read:files-driver-password-two\n' | cmp -s - /run/openbao-files/credtwo/pgpass || fail 'D4 old file must stay'
 api_expect 200 'late secret write' POST secret/data/credtwo/late admin_token '{"data":{"value":"files-driver-password-two"}}'
 for ((attempt=0; attempt<30; attempt++)); do
-  [[ $(systemctl show -p Result --value openbao-files-credtwo.service) == success ]] && break
+  files_ran_well credtwo && break
   sleep 2
 done
-[[ $(systemctl show -p Result --value openbao-files-credtwo.service) == success ]] || fail 'D4 retry must recover without Ansible'
+files_ran_well credtwo || fail 'D4 retry must recover without Ansible'
 files_sets=$work/files-base.json
 files_play
 
@@ -1523,6 +1525,12 @@ files_variant late
 api_expect 204 'late secret removal' DELETE secret/metadata/credtwo/late admin_token
 files_fails first-failed-change 'openbao_files: credtwo: the secrets did not arrive; see journalctl -u openbao-files-credtwo.service'
 files_fails unchanged-failed-change 'openbao_files: credtwo: the secrets did not arrive; see journalctl -u openbao-files-credtwo.service'
+# The failing set starts again by itself every two seconds, so its retries are held off while the dry
+# run is watched. The sleep lets the try that was already due come and go.
+printf '[Service]\nRestartSec=600\n' >/etc/systemd/system/openbao-files-credtwo.service.d/driver-retry.conf
+systemctl daemon-reload
+sleep 5
+[[ $(systemctl show -p SubState --value openbao-files-credtwo.service) == auto-restart ]] || fail 'D13 the failing set must be waiting'
 before_two=$(files_tick credtwo)
 files_play --check
 [[ $(files_tick credtwo) == "$before_two" ]] || fail 'D13 a dry run must start nothing'

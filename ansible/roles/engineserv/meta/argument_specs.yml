@@ -45,6 +45,13 @@ argument_specs:
         required: false
         default: 60
         description: Seconds allowed for PostgreSQL to stop cleanly.
+      engineserv_jev_enabled:
+        type: bool
+        required: false
+        default: false
+        description: >-
+          Makes the jev database and its logins. engineserv_jev_verifiers is not named here, because
+          Ansible would then evaluate it on every run; jev-inputs.yml checks it.
   account:
     short_description: Create the account EngineServ's containers run under
     options:

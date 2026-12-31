@@ -1,2 +1,8 @@
 # Managed by Ansible (roles/engineserv). Edits here are overwritten.
 local all postgres peer
+{% if engineserv_jev_enabled %}
+local jev jev_backup peer map=backup
+host jev jev_migrate 127.0.0.1/32 scram-sha-256
+host jev jev_runtime 127.0.0.1/32 scram-sha-256
+host jev jev_read 127.0.0.1/32 scram-sha-256
+{% endif %}

@@ -9,8 +9,11 @@ Pod=engineserv.pod
 LogDriver=journald
 Volume={{ engineserv_data_mount_point }}/postgres:/var/lib/postgresql:Z
 Volume=/home/{{ engineserv_container_user }}/.config/engineserv/pg_hba.conf:/etc/postgresql/pg_hba.conf:ro,Z
+{% if engineserv_jev_enabled %}
+Volume=/home/{{ engineserv_container_user }}/.config/engineserv/pg_ident.conf:/etc/postgresql/pg_ident.conf:ro,Z
+{% endif %}
 Secret=engineserv-postgres-superuser,type=env,target=POSTGRES_PASSWORD
-Exec=postgres -c hba_file=/etc/postgresql/pg_hba.conf -c listen_addresses=127.0.0.1
+Exec=postgres -c hba_file=/etc/postgresql/pg_hba.conf -c listen_addresses=127.0.0.1{{ ' -c ident_file=/etc/postgresql/pg_ident.conf' if engineserv_jev_enabled else '' }}
 StopTimeout={{ engineserv_postgres_stop_timeout }}
 
 [Service]

@@ -19,6 +19,12 @@
     msg: "Would write /home/{{ engineserv_container_user }}/.config/engineserv/pg_hba.conf"
   changed_when: true
 
+- name: Predict PostgreSQL's name map on a fresh account
+  ansible.builtin.debug:
+    msg: "Would write /home/{{ engineserv_container_user }}/.config/engineserv/pg_ident.conf"
+  changed_when: true
+  when: engineserv_jev_enabled
+
 - name: Predict PostgreSQL's superuser secret on a fresh account
   ansible.builtin.debug:
     msg: "Would create {{ engineserv_container_user }}'s Podman secret engineserv-postgres-superuser"

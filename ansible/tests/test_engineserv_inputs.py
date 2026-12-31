@@ -198,7 +198,9 @@ def test_a_wrong_verifier_is_refused_and_never_shown(
         f"engineserv: engineserv_jev_verifiers.{login} is not a SCRAM-SHA-256 verifier; "
         "give the verifier from the vault item, never a password" in output
     )
-    assert value.rstrip("\n") not in output
+    # The message and the task's name hold the words "SCRAM-SHA-256 verifier" themselves, and one
+    # case's value is exactly the first of them.
+    assert value.rstrip("\n") not in output.replace("SCRAM-SHA-256 verifier", "")
 
 
 def test_three_right_verifiers_pass(tmp_path: Path) -> None:

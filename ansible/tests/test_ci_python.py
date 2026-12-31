@@ -181,7 +181,7 @@ def test_python_job_and_pull_request_trigger() -> None:
     assert data["on"] == {"push": {"branches": ["main"]}, "pull_request": {}}
     assert data["jobs"]["python"]["uses"] == (
         "sh4i-yurei/ci-workflows/.github/workflows/python.yml"
-        "@abf03158b1efda671529abb6b5b5c6f430d18fc4"
+        "@7fc3405fc4a917bfcc75e5715aa3e2415c784230"
     )
     assert data["jobs"]["python"]["with"] == {
         "coverage_floor": "100",

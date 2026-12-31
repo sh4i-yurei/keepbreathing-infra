@@ -677,7 +677,7 @@ def test_workflow_jobs():
         "permissions": {"contents": "read", "id-token": "write"},
         "uses": (
             "sh4i-yurei/ci-workflows/.github/workflows/tailscale.yml"
-            "@abf03158b1efda671529abb6b5b5c6f430d18fc4"
+            "@7fc3405fc4a917bfcc75e5715aa3e2415c784230"
         ),
         "with": {"policy_file": "tailscale/policy.hujson"},
         "secrets": {

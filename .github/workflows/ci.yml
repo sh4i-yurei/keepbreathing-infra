@@ -1417,7 +1417,7 @@ jobs:
       - run: docker run --rm -v "$PWD/workstation/model-service":/src -w /src mcr.microsoft.com/powershell@sha256:042240d57ec9e47e511033b92625a8d95875ee5860af3015992c248b58a8be81 pwsh -NoProfile -Command '$ErrorActionPreference = "Stop"; Install-Module Pester -RequiredVersion 5.7.1 -Force -Scope CurrentUser; Install-Module powershell-yaml -RequiredVersion 0.4.12 -Force -Scope CurrentUser; $r = Invoke-Pester -Path ./tests -CI -PassThru; if ($r.PassedCount -lt 1) { Write-Error "Pester ran no tests"; exit 1 }'
 
   python:
-    uses: sh4i-yurei/ci-workflows/.github/workflows/python.yml@abf03158b1efda671529abb6b5b5c6f430d18fc4
+    uses: sh4i-yurei/ci-workflows/.github/workflows/python.yml@7fc3405fc4a917bfcc75e5715aa3e2415c784230
     with:
       coverage_floor: 100
       caller_workflow: .github/workflows/ci.yml
@@ -1429,7 +1429,7 @@ jobs:
     permissions:
       contents: read
       id-token: write
-    uses: sh4i-yurei/ci-workflows/.github/workflows/tailscale.yml@abf03158b1efda671529abb6b5b5c6f430d18fc4
+    uses: sh4i-yurei/ci-workflows/.github/workflows/tailscale.yml@7fc3405fc4a917bfcc75e5715aa3e2415c784230
     with:
       policy_file: tailscale/policy.hujson
     secrets:

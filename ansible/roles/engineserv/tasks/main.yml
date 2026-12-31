@@ -9,6 +9,9 @@
 - name: Check EngineServ's PostgreSQL inputs
   ansible.builtin.import_tasks: inputs.yml
 
+- name: Check EngineServ's Jev inputs
+  ansible.builtin.import_tasks: jev-inputs.yml
+
 - name: Mount the data disk
   ansible.builtin.import_tasks: data-disk.yml
 
@@ -21,8 +24,14 @@
 - name: Configure EngineServ's PostgreSQL
   ansible.builtin.import_tasks: postgres.yml
 
+- name: Configure EngineServ's Jev database
+  ansible.builtin.import_tasks: jev-database.yml
+
 - name: Verify EngineServ's PostgreSQL
   ansible.builtin.import_tasks: postgres-verify.yml
+
+- name: Verify EngineServ's Jev database
+  ansible.builtin.import_tasks: jev-database-verify.yml
 
 - name: Turn off the tailnet's way to EngineServ's PostgreSQL
   ansible.builtin.import_tasks: tailscale-tcp.yml

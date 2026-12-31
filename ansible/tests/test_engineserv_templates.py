@@ -1,5 +1,6 @@
 """Render the PostgreSQL and pod Quadlet templates through Ansible."""
 
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -10,7 +11,7 @@ TEMPLATES = ANSIBLE / "roles" / "engineserv" / "templates"
 IMAGE = "docker.io/pgvector/pgvector@sha256:4bdc16048580b56345bca441bffe8d9b45dd2f5d76963808c853df1661df6e00"
 
 
-def render(tmp_path: Path, filename: str) -> str:
+def render(tmp_path: Path, filename: str, jev: bool = False) -> str:
     output = tmp_path / filename.removesuffix(".j2")
     playbook = tmp_path / "render.yml"
     playbook.write_text(
@@ -34,6 +35,8 @@ def render(tmp_path: Path, filename: str) -> str:
             str(playbook),
             "-e",
             "engineserv_container_user=pgtest",
+            "-e",
+            json.dumps({"engineserv_jev_enabled": jev}),
         ],
         cwd=ANSIBLE,
         env=env,
@@ -81,3 +84,70 @@ def test_pod_and_container_boundary(tmp_path: Path) -> None:
         in container
     )
     assert "StopTimeout=60" in container
+
+
+HEADER = "# Managed by Ansible (roles/engineserv). Edits here are overwritten.\n"
+HBA_OFF = HEADER + "local all postgres peer\n"
+POD_OFF = (
+    HEADER
+    + """[Unit]
+Description=EngineServ's PostgreSQL pod
+
+[Pod]
+PodName=engineserv
+UserNS=keep-id:uid=999,gid=999
+Network=pasta:--host-lo-to-ns-lo
+
+[Install]
+WantedBy=default.target
+"""
+)
+HBA_MOUNT = "Volume=/home/pgtest/.config/engineserv/pg_hba.conf:/etc/postgresql/pg_hba.conf:ro,Z\n"
+EXEC_OFF = "Exec=postgres -c hba_file=/etc/postgresql/pg_hba.conf -c listen_addresses=127.0.0.1"
+CONTAINER_OFF = (
+    HEADER
+    + f"""[Unit]
+Description=EngineServ PostgreSQL
+
+[Container]
+ContainerName=engineserv-postgres
+Image={IMAGE}
+Pod=engineserv.pod
+LogDriver=journald
+Volume=/srv/engine-data/postgres:/var/lib/postgresql:Z
+{HBA_MOUNT}Secret=engineserv-postgres-superuser,type=env,target=POSTGRES_PASSWORD
+{EXEC_OFF}
+StopTimeout=60
+
+[Service]
+Restart=always
+
+[Install]
+WantedBy=default.target
+"""
+)
+
+
+def test_the_switch_off_leaves_every_file_as_it_was(tmp_path: Path) -> None:
+    assert render(tmp_path, "pg_hba.conf.j2") == HBA_OFF
+    assert render(tmp_path, "engineserv.pod.j2") == POD_OFF
+    assert render(tmp_path, "engineserv-postgres.container.j2") == CONTAINER_OFF
+
+
+def test_the_switch_on_adds_the_jev_rules_map_and_mount(tmp_path: Path) -> None:
+    assert render(tmp_path, "pg_hba.conf.j2", jev=True) == HBA_OFF + (
+        "local jev jev_backup peer map=backup\n"
+        "host jev jev_migrate 127.0.0.1/32 scram-sha-256\n"
+        "host jev jev_runtime 127.0.0.1/32 scram-sha-256\n"
+        "host jev jev_read 127.0.0.1/32 scram-sha-256\n"
+    )
+    assert render(tmp_path, "pg_ident.conf.j2", jev=True) == (
+        HEADER + "backup postgres jev_backup\n"
+    )
+    mount = "Volume=/home/pgtest/.config/engineserv/pg_ident.conf:/etc/postgresql/pg_ident.conf:ro,Z\n"
+    assert render(tmp_path, "engineserv-postgres.container.j2", jev=True) == (
+        CONTAINER_OFF.replace(HBA_MOUNT, HBA_MOUNT + mount).replace(
+            EXEC_OFF, EXEC_OFF + " -c ident_file=/etc/postgresql/pg_ident.conf"
+        )
+    )
+    assert render(tmp_path, "engineserv.pod.j2", jev=True) == POD_OFF

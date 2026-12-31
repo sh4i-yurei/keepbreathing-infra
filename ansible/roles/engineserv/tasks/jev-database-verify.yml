@@ -1,0 +1,108 @@
+---
+# Each query returns the first thing that is wrong, in the order it is looked for, or nothing. The
+# verifiers go in on standard input and never come back out.
+- name: Verify Jev's database and logins
+  when: engineserv_jev_enabled and not ansible_check_mode
+  block:
+    - name: Read the account Jev's check runs as
+      ansible.builtin.getent:
+        database: passwd
+
+    - name: Check Jev's database and logins
+      ansible.builtin.command:
+        argv: [podman, exec, -i, -u, postgres, engineserv-postgres, psql, -X, -A, -t, -v, ON_ERROR_STOP=1]
+        stdin: |
+          WITH login(n, name, verifier) AS (VALUES
+            (1, 'jev_migrate', '{{ engineserv_jev_verifiers.jev_migrate }}'),
+            (2, 'jev_runtime', '{{ engineserv_jev_verifiers.jev_runtime }}'),
+            (3, 'jev_read', '{{ engineserv_jev_verifiers.jev_read }}'),
+            (4, 'jev_backup', NULL)),
+          problem(kind, n, message) AS (
+            SELECT 1, 0, 'database jev is missing'
+            WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = 'jev')
+            UNION ALL
+            SELECT 2, 0, 'database jev is owned by ' || pg_get_userbyid(datdba) || ', not jev_migrate'
+            FROM pg_database WHERE datname = 'jev' AND pg_get_userbyid(datdba) <> 'jev_migrate'
+            UNION ALL
+            SELECT 3, n, 'login ' || name || ' is missing or cannot log in'
+            FROM login WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = name AND rolcanlogin)
+            UNION ALL
+            SELECT 4, n, 'login ' || name || ' does not have the verifier from the vault'
+            FROM login JOIN pg_authid ON rolname = name
+            WHERE verifier IS NOT NULL AND rolpassword IS DISTINCT FROM verifier
+            UNION ALL
+            SELECT 5, 0, 'login jev_backup has a password'
+            FROM pg_authid WHERE rolname = 'jev_backup' AND rolpassword IS NOT NULL
+            UNION ALL
+            SELECT 6, 0, 'CONNECT on jev is not held by exactly the four logins'
+            FROM pg_database d
+            CROSS JOIN LATERAL aclexplode(coalesce(d.datacl, acldefault('d', d.datdba))) a
+            LEFT JOIN pg_roles r ON r.oid = a.grantee AND r.rolname IN (SELECT name FROM login)
+            WHERE d.datname = 'jev' AND a.privilege_type = 'CONNECT'
+            HAVING count(*) FILTER (WHERE r.rolname IS NULL) > 0 OR count(DISTINCT r.rolname) <> 4)
+          SELECT message FROM problem ORDER BY kind, n LIMIT 1;
+      become: true
+      become_user: "{{ engineserv_container_user }}"
+      environment:
+        XDG_RUNTIME_DIR: "/run/user/{{ ansible_facts.getent_passwd[engineserv_container_user][1] }}"
+      register: engineserv_jev_verify_cluster
+      changed_when: false
+      no_log: true
+
+    - name: Require Jev's database and logins
+      ansible.builtin.fail:
+        msg: "engineserv: {{ engineserv_jev_verify_cluster.stdout }}"
+      when: engineserv_jev_verify_cluster.stdout != ''
+
+    # USAGE is read from the schema's own access list: PUBLIC would satisfy has_schema_privilege.
+    - name: Check Jev's rights and access files
+      ansible.builtin.command:
+        argv: [podman, exec, -i, -u, postgres, engineserv-postgres, psql, -X, -A, -t, -v, ON_ERROR_STOP=1, -d, jev]
+        stdin: |
+          WITH login(n, name) AS (VALUES (1, 'jev_migrate'), (2, 'jev_runtime'), (3, 'jev_read'), (4, 'jev_backup')),
+          default_read(kind) AS (
+            SELECT d.defaclobjtype FROM pg_default_acl d CROSS JOIN LATERAL aclexplode(d.defaclacl) a
+            WHERE d.defaclrole = to_regrole('jev_migrate') AND d.defaclnamespace = 0
+              AND a.grantee = to_regrole('jev_backup') AND a.privilege_type = 'SELECT'),
+          excess(n, name, what) AS (
+            SELECT login.n, login.name, concat_ws(', ',
+              CASE WHEN r.rolsuper THEN 'SUPERUSER' END,
+              CASE WHEN r.rolcreatedb THEN 'CREATEDB' END,
+              CASE WHEN r.rolcreaterole THEN 'CREATEROLE' END,
+              CASE WHEN r.rolreplication THEN 'REPLICATION' END,
+              CASE WHEN r.rolbypassrls THEN 'BYPASSRLS' END,
+              (SELECT string_agg('member of ' || g.rolname, ', ' ORDER BY g.rolname)
+               FROM pg_auth_members m JOIN pg_roles g ON g.oid = m.roleid WHERE m.member = r.oid))
+            FROM login JOIN pg_roles r ON r.rolname = login.name),
+          problem(kind, n, message) AS (
+            SELECT 1, 0, 'login jev_backup has no USAGE of its own on schema public in jev'
+            WHERE NOT EXISTS (SELECT FROM pg_namespace s CROSS JOIN LATERAL aclexplode(s.nspacl) a
+                              WHERE s.nspname = 'public' AND a.grantee = to_regrole('jev_backup')
+                                AND a.privilege_type = 'USAGE')
+            UNION ALL
+            SELECT 2, 0, 'login jev_backup will not be able to read new tables of jev_migrate'
+            WHERE NOT EXISTS (SELECT FROM default_read WHERE kind = 'r')
+            UNION ALL
+            SELECT 3, 0, 'login jev_backup will not be able to read new sequences of jev_migrate'
+            WHERE NOT EXISTS (SELECT FROM default_read WHERE kind = 'S')
+            UNION ALL
+            SELECT 4, n, 'login ' || name || ' has more rights than it needs: ' || what
+            FROM excess WHERE what <> ''
+            UNION ALL
+            SELECT 5, 0, 'PostgreSQL cannot read pg_hba.conf'
+            WHERE EXISTS (SELECT FROM pg_hba_file_rules WHERE error IS NOT NULL)
+            UNION ALL
+            SELECT 6, 0, 'PostgreSQL cannot read pg_ident.conf'
+            WHERE EXISTS (SELECT FROM pg_ident_file_mappings WHERE error IS NOT NULL))
+          SELECT message FROM problem ORDER BY kind, n LIMIT 1;
+      become: true
+      become_user: "{{ engineserv_container_user }}"
+      environment:
+        XDG_RUNTIME_DIR: "/run/user/{{ ansible_facts.getent_passwd[engineserv_container_user][1] }}"
+      register: engineserv_jev_verify_database
+      changed_when: false
+
+    - name: Require Jev's rights and access files
+      ansible.builtin.fail:
+        msg: "engineserv: {{ engineserv_jev_verify_database.stdout }}"
+      when: engineserv_jev_verify_database.stdout != ''

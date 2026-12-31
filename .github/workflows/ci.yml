@@ -1346,6 +1346,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.full == 'true' || needs.changes.outputs.engineserv_postgres == 'true') }}
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     defaults:
       run:
         working-directory: ansible
@@ -1393,8 +1394,8 @@ jobs:
           if [[ $(tail -n 1 /tmp/engineserv-postgres.log) != 'engineserv-postgres driver: all cases passed' ]]; then
             echo 'ASSERTION FAILED: engineserv-postgres driver success message was not its last line'; exit 1
           fi
-          if [[ $(grep -c '^PASS ' /tmp/engineserv-postgres.log) != 19 ]]; then
-            echo 'ASSERTION FAILED: engineserv-postgres driver did not pass 19 cases'; exit 1
+          if [[ $(grep -c '^PASS ' /tmp/engineserv-postgres.log) != 34 ]]; then
+            echo 'ASSERTION FAILED: engineserv-postgres driver did not pass 34 cases'; exit 1
           fi
       - name: Full driver cleans up
         shell: bash

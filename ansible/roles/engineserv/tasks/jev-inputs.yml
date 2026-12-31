@@ -1,0 +1,41 @@
+---
+- name: Require a true or false Jev switch
+  ansible.builtin.fail:
+    msg: "engineserv: engineserv_jev_enabled is not true or false"
+  when: engineserv_jev_enabled is not boolean
+
+# Nothing below reads the verifiers while the switch is off, so such a run needs no Jev item in the
+# password vault. A loop is templated before its condition, so the loops name the logins themselves.
+- name: Require exactly the three Jev verifiers
+  ansible.builtin.fail:
+    msg: "engineserv: engineserv_jev_verifiers must name exactly jev_migrate, jev_runtime and jev_read"
+  when:
+    - engineserv_jev_enabled
+    - >-
+      engineserv_jev_verifiers is not defined or engineserv_jev_verifiers is not mapping
+      or engineserv_jev_verifiers.keys() | map('string') | sort != ['jev_migrate', 'jev_read', 'jev_runtime']
+
+# The whole value is matched, both keys at their full length, so a cut-off value never reaches
+# PostgreSQL. It also goes into SQL between quotes, and these characters cannot end them.
+- name: Require SCRAM-SHA-256 verifiers for Jev's logins
+  ansible.builtin.fail:
+    msg: >-
+      engineserv: engineserv_jev_verifiers.{{ item }} is not a SCRAM-SHA-256 verifier;
+      give the verifier from the vault item, never a password
+  loop: [jev_migrate, jev_runtime, jev_read]
+  when:
+    - engineserv_jev_enabled
+    - >-
+      engineserv_jev_verifiers[item] is not string or engineserv_jev_verifiers[item] is not match(
+      '^SCRAM-SHA-256\$4096:[A-Za-z0-9+/]+={0,2}\$[A-Za-z0-9+/]{43}=:[A-Za-z0-9+/]{43}=\Z')
+
+- name: Refuse a retired database that Jev uses
+  ansible.builtin.fail:
+    msg: "engineserv: jev is both retired and in use"
+  when: engineserv_jev_enabled and 'jev' in engineserv_retired_databases
+
+- name: Refuse a retired login that Jev uses
+  ansible.builtin.fail:
+    msg: "engineserv: {{ item }} is both retired and in use"
+  loop: [jev_migrate, jev_runtime, jev_read, jev_backup]
+  when: engineserv_jev_enabled and item in engineserv_retired_logins

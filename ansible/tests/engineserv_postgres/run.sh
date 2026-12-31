@@ -388,4 +388,309 @@ if database_exists keepme; then fail 'database keepme survived when named'; fi
 if login_exists keepme_owner; then fail 'login keepme_owner survived when named'; fi
 database_exists postgres || fail 'database postgres is gone'
 printf 'PASS 33 only the named databases and logins are dropped\n'
+# From here Jev's database: the switch and the verifiers are given as JSON, because
+# `-e name=true` would make a text. Every case above keeps the switch off.
+jev_secrets=$work/jev-secrets
+jev_on=$work/jev.json
+jev_new=$work/jev-new.json
+python3 - "$jev_on" "$jev_new" "$pass_dir" "$jev_secrets" <<'PY'
+import base64
+import hashlib
+import hmac
+import json
+import pathlib
+import secrets
+import sys
+
+def verifier(password):
+    salt = secrets.token_bytes(16)
+    salted = hashlib.pbkdf2_hmac('sha256', password.encode(), salt, 4096)
+    client = hmac.new(salted, b'Client Key', 'sha256').digest()
+    stored = hashlib.sha256(client).digest()
+    server = hmac.new(salted, b'Server Key', 'sha256').digest()
+    enc = lambda value: base64.b64encode(value).decode()
+    return f'SCRAM-SHA-256$4096:{enc(salt)}${enc(stored)}:{enc(server)}'
+
+on, new, pass_dir, secret_list = map(pathlib.Path, sys.argv[1:])
+names = ('jev_migrate', 'jev_runtime', 'jev_read')
+passwords = {name: secrets.token_urlsafe(24) for name in names}
+values = {name: verifier(passwords[name]) for name in names}
+new_password = secrets.token_urlsafe(24)
+new_value = verifier(new_password)
+on.write_text(json.dumps({'engineserv_jev_enabled': True, 'engineserv_jev_verifiers': values}))
+new.write_text(json.dumps({'engineserv_jev_enabled': True,
+                           'engineserv_jev_verifiers': {**values, 'jev_runtime': new_value}}))
+def pgpass(name, entries):
+    (pass_dir / name).write_text(''.join(f'127.0.0.1:5432:*:{user}:{word}\n' for user, word in entries.items()))
+pgpass('jev.pgpass', passwords)
+pgpass('jev-new.pgpass', {'jev_runtime': new_password})
+pgpass('jev-wrong.pgpass', {name: 'wrong-password' for name in names})
+# Each secret on its own line, to search logs for.
+secret_list.write_text(''.join(f'{item}\n' for item in
+                               [*values.values(), new_value, *passwords.values(), new_password]))
+PY
+chmod 0600 "$jev_on" "$jev_new" "$jev_secrets" "$pass_dir"/jev*.pgpass
+chown pgtest:pgtest "$pass_dir"/jev*.pgpass
+
+jev_names=(jev_migrate jev_runtime jev_read jev_backup)
+jev_changes=(
+  'Would create login jev_migrate'
+  'Would create login jev_runtime'
+  'Would create login jev_read'
+  'Would create login jev_backup'
+  'Would create the database jev owned by jev_migrate'
+  'Would grant CONNECT on jev to the four logins only'
+  'Would let jev_backup read jev'
+)
+# The log's "Would ..." messages must be exactly the given ones, in order.
+expect_would() {
+  local log=$1
+  shift
+  python3 - "$log" "$@" <<'PY' || fail "check-mode messages differ in $log"
+import pathlib, re, sys
+output = pathlib.Path(sys.argv[1]).read_text()
+actual = re.findall(r'"msg": "(Would [^"\n]+)"', output)
+assert actual == sys.argv[2:], (actual, sys.argv[2:])
+assert re.search(r'localhost\s+:.*failed=0', output)
+PY
+}
+pod_started() { as_user systemctl --user show -p ActiveEnterTimestamp --value engineserv-pod.service; }
+jev_hba() { cat /home/pgtest/.config/engineserv/pg_hba.conf; }
+jev_sql() { sql "$1" -d jev; }
+stored() { sql "SELECT coalesce(rolpassword, '') FROM pg_authid WHERE rolname = '$1';"; }
+expect_login() {
+  psql_tcp "$1" jev "$2" >"$work/jev-login.log" 2>&1 || { cat "$work/jev-login.log" >&2; fail "$1 could not log in to jev"; }
+}
+expect_refused() {
+  local account=$1 database=$2 password_file=$3 message=$4
+  if psql_tcp "$account" "$database" "$password_file" >"$work/jev-refused.log" 2>&1; then fail "$account got into $database"; fi
+  expect_failure "$work/jev-refused.log" "$message"
+}
+jev_state() {
+  sql "SELECT string_agg(rolname || ':' || rolcanlogin || ':' || coalesce(rolpassword, ''), ',' ORDER BY rolname) FROM pg_authid WHERE rolname LIKE 'jev%' OR rolname = 'fifth';
+SELECT datacl::text FROM pg_database WHERE datname = 'jev';"
+  jev_sql "SELECT nspacl::text FROM pg_namespace WHERE nspname = 'public';
+SELECT defaclobjtype::text || defaclacl::text FROM pg_default_acl ORDER BY 1;"
+}
+
+# D1: with the switch off the verifiers are never evaluated, and nothing changes.
+printf '%s\n' '{"engineserv_jev_verifiers":"{{ lookup('"'"'ansible.builtin.file'"'"', '"'"'/nonexistent'"'"') }}"}' >"$work/jev-off.json"
+active_before=$(pod_started)
+play role "$work/jev-off.log" pgtest -e "@$work/jev-off.json" || fail 'a run with the switch off failed'
+expect_recap "$work/jev-off.log" 'changed=0.*failed=0' 'a run with the switch off changed'
+[[ $(pod_started) == "$active_before" ]] || fail 'a run with the switch off restarted the pod'
+printf 'PASS 35 the switch off changes nothing\n'
+
+# D6a: a dry run with the switch on, for an account that does not exist yet.
+play role "$work/jev-check-fresh.log" pgcheck --check -e "@$jev_on" || fail 'fresh check-mode rehearsal with Jev failed'
+expect_would "$work/jev-check-fresh.log" \
+  'Would make /srv/pgtest-data/postgres' \
+  'Would make /home/pgcheck/.config' \
+  'Would make /home/pgcheck/.config/containers' \
+  'Would make /home/pgcheck/.config/containers/systemd' \
+  'Would make /home/pgcheck/.config/engineserv' \
+  'Would write /home/pgcheck/.config/engineserv/pg_hba.conf' \
+  'Would write /home/pgcheck/.config/engineserv/pg_ident.conf' \
+  "Would create pgcheck's Podman secret engineserv-postgres-superuser" \
+  'Would write /home/pgcheck/.config/containers/systemd/engineserv.pod' \
+  'Would write /home/pgcheck/.config/containers/systemd/engineserv-postgres.container' \
+  "Would download $image into pgcheck's storage" \
+  'Would start engineserv-pod.service' \
+  "${jev_changes[@]}"
+if id pgcheck >/dev/null 2>&1; then fail 'a dry run made the account'; fi
+printf 'PASS 36 fresh account rehearsal with Jev\n'
+
+# D6b: a dry run on a running cluster that has no jev yet, the real switch-on's first meeting.
+hba_before=$(jev_hba)
+active_before=$(pod_started)
+play role "$work/jev-check-before.log" pgtest --check -e "@$jev_on" || fail 'dry run before the switch-on failed'
+expect_would "$work/jev-check-before.log" 'Would restart engineserv-pod.service' "${jev_changes[@]}"
+[[ $(jev_hba) == "$hba_before" && ! -e /home/pgtest/.config/engineserv/pg_ident.conf ]] || fail 'the dry run wrote a file'
+[[ $(pod_started) == "$active_before" ]] || fail 'the dry run restarted the pod'
+database_exists jev && fail 'the dry run made jev'
+for name in "${jev_names[@]}"; do if login_exists "$name"; then fail "the dry run made $name"; fi; done
+printf 'PASS 37 dry run before the switch-on\n'
+
+# D12 and D2: a stand-in for podman writes down its arguments and then calls the real one.
+real_podman=$(command -v podman)
+: >"$work/podman-args.log"
+chmod 0666 "$work/podman-args.log"
+stand_in_podman() {
+  printf '#!/bin/sh\nprintf "%%s " "$@" >>%q\nprintf "\\n" >>%q\nexec %q "$@"\n' \
+    "$work/podman-args.log" "$work/podman-args.log" "$real_podman" >"$work/bin/podman"
+  chmod 0755 "$work/bin/podman"
+}
+forward_before=$(sql 'SELECT id FROM forward_row;')
+active_before=$(pod_started)
+stand_in_podman
+play role "$work/jev-on.log" pgtest -e "@$jev_on" || { tail -n 60 "$work/jev-on.log" >&2; fail 'switching Jev on failed'; }
+rm "$work/bin/podman"
+expect_recap "$work/jev-on.log" 'changed=[1-9][0-9]*.*failed=0' 'switching Jev on reported no change'
+[[ $(pod_started) != "$active_before" ]] || fail 'the pod was not restarted'
+[[ $(sql 'SELECT id FROM forward_row;') == "$forward_before" ]] || fail 'the row written before is gone'
+[[ $(sql "SELECT pg_get_userbyid(datdba) FROM pg_database WHERE datname = 'jev';") == jev_migrate ]] || fail 'jev is not owned by jev_migrate'
+[[ $(sql "SELECT count(*) FROM pg_roles WHERE rolname LIKE 'jev%' AND rolcanlogin AND NOT (rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls);") == 4 ]] || fail 'the four logins differ'
+[[ -z $(stored jev_backup) ]] || fail 'jev_backup has a password'
+[[ $(sql "SELECT string_agg(pg_get_userbyid(a.grantee), ',' ORDER BY pg_get_userbyid(a.grantee)) FROM pg_database d, LATERAL aclexplode(d.datacl) a WHERE d.datname = 'jev' AND a.privilege_type = 'CONNECT';") == jev_backup,jev_migrate,jev_read,jev_runtime ]] || fail 'CONNECT on jev differs'
+[[ $(jev_sql "SELECT count(*) FROM pg_namespace n, LATERAL aclexplode(n.nspacl) a WHERE n.nspname = 'public' AND a.grantee = 'jev_backup'::regrole AND a.privilege_type = 'USAGE';") == 1 ]] || fail 'jev_backup has no USAGE of its own'
+[[ $(jev_sql "SELECT string_agg(defaclobjtype::text, ',' ORDER BY defaclobjtype::text COLLATE \"C\") FROM pg_default_acl WHERE defaclrole = 'jev_migrate'::regrole;") == S,r ]] || fail 'the default privileges differ'
+[[ $(sql 'SELECT count(*) FROM pg_hba_file_rules WHERE error IS NULL;') == 5 ]] || fail 'the access rules differ'
+[[ $(sql "SELECT map_name || ' ' || sys_name || ' ' || pg_username FROM pg_ident_file_mappings WHERE error IS NULL;") == 'backup postgres jev_backup' ]] || fail 'the name map differs'
+printf 'PASS 38 the switch makes the database and its logins\n'
+
+active_before=$(pod_started)
+play role "$work/jev-again.log" pgtest -e "@$jev_on" || fail 'second run with Jev failed'
+expect_recap "$work/jev-again.log" 'changed=0.*failed=0' 'second run with Jev changed'
+[[ $(pod_started) == "$active_before" ]] || fail 'the pod restarted on the second run with Jev'
+printf 'PASS 39 idempotent run with Jev\n'
+
+for name in jev_migrate jev_runtime jev_read; do
+  expect_login "$name" jev.pgpass
+  expect_refused "$name" jev jev-wrong.pgpass "password authentication failed for user \"$name\""
+  expect_refused "$name" postgres jev.pgpass "no pg_hba.conf entry for host \"127.0.0.1\", user \"$name\", database \"postgres\""
+done
+printf 'PASS 40 each login gets into jev alone, with its own password\n'
+
+# D5: what Jev's first migration does, then what the nightly dump needs.
+jev_sql 'SET ROLE jev_migrate; REVOKE ALL ON SCHEMA public FROM PUBLIC; CREATE TABLE driver_jev (id integer GENERATED ALWAYS AS IDENTITY, note text); INSERT INTO driver_jev (note) VALUES ($$dumped-row$$);' >"$work/jev-table.log"
+as_user podman exec -u postgres engineserv-postgres pg_dump -U jev_backup -d jev >"$work/jev-dump.sql" || fail 'pg_dump as jev_backup failed'
+grep -Fq 'dumped-row' "$work/jev-dump.sql" || fail 'the dump lacks the row'
+if as_user podman exec -u postgres engineserv-postgres psql -X -v ON_ERROR_STOP=1 -U jev_backup -d jev -c "INSERT INTO driver_jev (note) VALUES ('x')" >"$work/jev-insert.log" 2>&1; then fail 'jev_backup could write'; fi
+expect_failure "$work/jev-insert.log" 'permission denied for table driver_jev'
+expect_refused jev_backup jev jev.pgpass 'no pg_hba.conf entry for host "127.0.0.1", user "jev_backup", database "jev"'
+if as_user podman exec -u nobody engineserv-postgres psql -X -w -h /var/run/postgresql -U jev_backup -d jev -c 'select 1' >"$work/jev-peer.log" 2>&1; then fail 'another system user got in as jev_backup'; fi
+expect_failure "$work/jev-peer.log" 'Peer authentication failed for user "jev_backup"'
+printf 'PASS 41 jev_backup dumps over the socket and can do nothing else\n'
+
+# D6d: a dry run on a finished cluster whose pod is stopped.
+as_user systemctl --user stop engineserv-pod.service
+play role "$work/jev-check-stopped.log" pgtest --check -e "@$jev_on" || fail 'dry run with a stopped pod failed'
+expect_would "$work/jev-check-stopped.log" 'Would start engineserv-pod.service' "${jev_changes[@]}"
+[[ $(as_user systemctl --user is-active engineserv-pod.service || true) != active ]] || fail 'the dry run started the pod'
+play role "$work/jev-restart.log" pgtest -e "@$jev_on" || fail 'starting the stopped pod failed'
+printf 'PASS 42 dry run with the pod stopped\n'
+
+play role "$work/jev-check-finished.log" pgtest --check -e "@$jev_on" || fail 'dry run on a finished setup failed'
+expect_would "$work/jev-check-finished.log"
+play role "$work/jev-check-new.log" pgtest --check -e "@$jev_new" || fail 'dry run with a new verifier failed'
+expect_would "$work/jev-check-new.log" 'Would set the password of login jev_runtime'
+printf 'PASS 43 dry run on a finished setup\n'
+
+# D7: a new verifier changes that login only.
+others_before=$(stored jev_migrate),$(stored jev_read)
+stand_in_podman
+play role "$work/jev-rotate.log" pgtest -e "@$jev_new" || fail 'rotating jev_runtime failed'
+rm "$work/bin/podman"
+[[ $(stored jev_migrate),$(stored jev_read) == "$others_before" ]] || fail 'another login was changed'
+expect_login jev_runtime jev-new.pgpass
+expect_refused jev_runtime jev jev.pgpass 'password authentication failed for user "jev_runtime"'
+expect_login jev_migrate jev.pgpass
+expect_login jev_read jev.pgpass
+printf 'PASS 44 a new verifier changes one login\n'
+
+grep -q 'psql' "$work/podman-args.log" || fail 'the stand-in recorded no psql call'
+if grep -Fq -e 'SCRAM-SHA-256' "$work/podman-args.log" || grep -Fq -f "$jev_secrets" "$work/podman-args.log"; then
+  fail 'a secret was passed as an argument'
+fi
+printf 'PASS 45 no verifier in the arguments\n'
+
+# D8: each wrong state made by hand, one at a time; the check alone must name it.
+# Each check keeps its own log, so that D9 searches all of them.
+wrong_count=0
+wrong() {
+  local database=$1 make=$2 repair=$3 message=$4 log
+  wrong_count=$((wrong_count + 1))
+  log=$work/jev-wrong-$wrong_count.log
+  sql "$make" -d "$database" >"$work/jev-make.log"
+  if play jev-database-verify "$log" pgtest -e "@$jev_new"; then fail "the check accepted: $make"; fi
+  expect_failure "$log" "\"msg\": \"engineserv: $message\""
+  sql "$repair" -d "$database" >"$work/jev-repair.log"
+}
+wrong postgres 'ALTER DATABASE jev RENAME TO jev_gone;' 'ALTER DATABASE jev_gone RENAME TO jev;' 'database jev is missing'
+wrong postgres 'ALTER DATABASE jev OWNER TO postgres;' 'ALTER DATABASE jev OWNER TO jev_migrate;' 'database jev is owned by postgres, not jev_migrate'
+for name in jev_read jev_backup; do
+  wrong jev "ALTER ROLE $name RENAME TO gone;" "ALTER ROLE gone RENAME TO $name;" "login $name is missing or cannot log in"
+done
+wrong jev 'ALTER ROLE jev_runtime NOLOGIN;' 'ALTER ROLE jev_runtime LOGIN;' 'login jev_runtime is missing or cannot log in'
+for name in jev_migrate jev_runtime jev_read; do
+  original=$(stored "$name")
+  wrong jev "ALTER ROLE $name PASSWORD 'throwaway-other';" "ALTER ROLE $name PASSWORD '$original';" "login $name does not have the verifier from the vault"
+done
+wrong jev "ALTER ROLE jev_backup PASSWORD 'throwaway-backup';" 'ALTER ROLE jev_backup PASSWORD NULL;' 'login jev_backup has a password'
+connect_message='CONNECT on jev is not held by exactly the four logins'
+wrong jev 'GRANT CONNECT ON DATABASE jev TO PUBLIC;' 'REVOKE CONNECT ON DATABASE jev FROM PUBLIC;' "$connect_message"
+wrong jev 'CREATE ROLE fifth LOGIN; GRANT CONNECT ON DATABASE jev TO fifth;' 'REVOKE CONNECT ON DATABASE jev FROM fifth; DROP ROLE fifth;' "$connect_message"
+for name in jev_read jev_backup; do
+  wrong jev "REVOKE CONNECT ON DATABASE jev FROM $name;" "GRANT CONNECT ON DATABASE jev TO $name;" "$connect_message"
+done
+wrong jev 'GRANT USAGE ON SCHEMA public TO PUBLIC; REVOKE USAGE ON SCHEMA public FROM jev_backup;' \
+  'GRANT USAGE ON SCHEMA public TO jev_backup; REVOKE USAGE ON SCHEMA public FROM PUBLIC;' \
+  'login jev_backup has no USAGE of its own on schema public in jev'
+for kind in TABLES SEQUENCES; do
+  wrong jev "ALTER DEFAULT PRIVILEGES FOR ROLE jev_migrate REVOKE SELECT ON $kind FROM jev_backup;" \
+    "ALTER DEFAULT PRIVILEGES FOR ROLE jev_migrate GRANT SELECT ON $kind TO jev_backup;" \
+    "login jev_backup will not be able to read new ${kind,,} of jev_migrate"
+done
+rights='has more rights than it needs:'
+wrong jev 'ALTER ROLE jev_read SUPERUSER;' 'ALTER ROLE jev_read NOSUPERUSER;' "login jev_read $rights SUPERUSER"
+wrong jev 'ALTER ROLE jev_migrate CREATEDB CREATEROLE;' 'ALTER ROLE jev_migrate NOCREATEDB NOCREATEROLE;' "login jev_migrate $rights CREATEDB, CREATEROLE"
+wrong jev 'ALTER ROLE jev_backup REPLICATION;' 'ALTER ROLE jev_backup NOREPLICATION;' "login jev_backup $rights REPLICATION"
+wrong jev 'ALTER ROLE jev_runtime BYPASSRLS;' 'ALTER ROLE jev_runtime NOBYPASSRLS;' "login jev_runtime $rights BYPASSRLS"
+wrong jev 'GRANT pg_read_all_data TO jev_backup;' 'REVOKE pg_read_all_data FROM jev_backup;' "login jev_backup $rights member of pg_read_all_data"
+# The two access files are edited in place, because the container holds the file's inode.
+for file in pg_hba.conf pg_ident.conf; do
+  cp "/home/pgtest/.config/engineserv/$file" "$work/$file.saved"
+  printf 'unreadable\n' | as_user tee -a "/home/pgtest/.config/engineserv/$file" >/dev/null
+  if play jev-database-verify "$work/jev-wrong-$file.log" pgtest -e "@$jev_new"; then fail "the check accepted an unreadable $file"; fi
+  expect_failure "$work/jev-wrong-$file.log" "\"msg\": \"engineserv: PostgreSQL cannot read $file\""
+  as_user tee "/home/pgtest/.config/engineserv/$file" <"$work/$file.saved" >/dev/null
+done
+play jev-database-verify "$work/jev-right.log" pgtest -e "@$jev_new" || fail 'the check failed once every state was put right'
+printf 'PASS 46 the check names each wrong state\n'
+
+# D11: everything a run puts right by itself, on a finished setup.
+sql "REVOKE CONNECT ON DATABASE jev FROM jev_read; DROP ROLE jev_read;
+ALTER ROLE jev_backup PASSWORD 'throwaway-backup';
+CREATE ROLE fifth LOGIN; GRANT CONNECT ON DATABASE jev TO PUBLIC, fifth;" >"$work/jev-break.log"
+jev_sql 'REVOKE USAGE ON SCHEMA public FROM jev_backup;
+ALTER DEFAULT PRIVILEGES FOR ROLE jev_migrate REVOKE SELECT ON TABLES FROM jev_backup;
+ALTER DEFAULT PRIVILEGES FOR ROLE jev_migrate REVOKE SELECT ON SEQUENCES FROM jev_backup;' >>"$work/jev-break.log"
+broken=$(jev_state)
+play role "$work/jev-check-broken.log" pgtest --check -e "@$jev_new" || fail 'dry run on a broken setup failed'
+expect_would "$work/jev-check-broken.log" \
+  'Would create login jev_read' \
+  'Would remove the password of login jev_backup' \
+  'Would grant CONNECT on jev to the four logins only' \
+  'Would let jev_backup read jev'
+[[ $(jev_state) == "$broken" ]] || fail 'the dry run changed something'
+active_before=$(pod_started)
+play role "$work/jev-mend.log" pgtest -e "@$jev_new" || fail 'the run that puts everything right failed'
+[[ $(pod_started) == "$active_before" ]] || fail 'putting the database right restarted the pod'
+play jev-database-verify "$work/jev-mended.log" pgtest -e "@$jev_new" || fail 'the check failed after the repair'
+play role "$work/jev-mend-again.log" pgtest -e "@$jev_new" || fail 'the run after the repair failed'
+expect_recap "$work/jev-mend-again.log" 'changed=0.*failed=0' 'the run after the repair changed'
+sql 'DROP ROLE fifth;' >"$work/jev-fifth.log"
+printf 'PASS 47 one run puts right what it names\n'
+
+# D10: an edit of the map alone is restored, with one restart.
+printf '# edited by hand\n' | as_user tee -a /home/pgtest/.config/engineserv/pg_ident.conf >/dev/null
+active_before=$(pod_started)
+play role "$work/jev-map.log" pgtest -e "@$jev_new" || fail 'restoring the map failed'
+grep -Fq 'edited by hand' /home/pgtest/.config/engineserv/pg_ident.conf && fail 'the map was not restored'
+active_after=$(pod_started)
+[[ $active_after != "$active_before" ]] || fail 'a change to the map did not restart the pod'
+play role "$work/jev-map-again.log" pgtest -e "@$jev_new" || fail 'the run after the map failed'
+expect_recap "$work/jev-map-again.log" 'changed=0.*failed=0' 'the run after the map changed'
+[[ $(pod_started) == "$active_after" ]] || fail 'the pod restarted a second time'
+printf 'PASS 48 an edited map is restored\n'
+
+# D9: no verifier and no password in Ansible's logs, the journal or the container's log.
+journalctl --no-pager >"$work/journal.txt" || fail 'reading the journal failed'
+[[ -s $work/journal.txt ]] || fail 'the journal is empty'
+as_user podman logs engineserv-postgres >"$work/container.txt" 2>&1 || fail 'reading the container log failed'
+[[ -s $work/container.txt ]] || fail 'the container log is empty'
+for log in "${play_logs[@]}" "$work/journal.txt" "$work/container.txt"; do
+  if grep -Fq -f "$jev_secrets" "$log"; then fail "a secret is in $log"; fi
+done
+printf 'PASS 49 no secret in any log\n'
 printf 'engineserv-postgres driver: all cases passed\n'

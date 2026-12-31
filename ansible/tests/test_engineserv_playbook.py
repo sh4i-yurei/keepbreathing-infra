@@ -108,6 +108,19 @@ def test_play_order_and_hosts() -> None:
     assert listed_plays(hosts.stdout) == [(title, {"engineserv"}) for title in titles]
 
 
+def test_jev_tasks_follow_their_postgresql_tasks() -> None:
+    listed = run("ansible-playbook", "playbooks/engineserv.yml", "--list-tasks")
+    assert listed.returncode == 0, listed.stdout + listed.stderr
+    tasks = play_tasks(listed.stdout, "EngineServ")
+    for before, first in (
+        ("Require safe retired login names", "Require a true or false Jev switch"),
+        ("Drop the retired logins", "Read Jev's logins and database"),
+        ("Require the retired logins to be gone", "Read the account Jev's check runs as"),
+    ):
+        following = tasks[tasks.index(f"engineserv : {before}") + 1]
+        assert following == f"engineserv : {first}"
+
+
 def test_uuid_must_end_at_last_hex_digit(tmp_path: Path) -> None:
     play = tmp_path / "uuid.yml"
     play.write_text(

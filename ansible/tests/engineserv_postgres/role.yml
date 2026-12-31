@@ -13,14 +13,26 @@
       ansible.builtin.import_role:
         name: engineserv
         tasks_from: inputs
+    - name: Check the Jev inputs
+      ansible.builtin.import_role:
+        name: engineserv
+        tasks_from: jev-inputs
     - name: Configure PostgreSQL's pod and database
       ansible.builtin.import_role:
         name: engineserv
         tasks_from: postgres
+    - name: Configure Jev's database
+      ansible.builtin.import_role:
+        name: engineserv
+        tasks_from: jev-database
     - name: Verify PostgreSQL's pod and database
       ansible.builtin.import_role:
         name: engineserv
         tasks_from: postgres-verify
+    - name: Verify Jev's database
+      ansible.builtin.import_role:
+        name: engineserv
+        tasks_from: jev-database-verify
     - name: Turn off the tailnet TCP forward
       ansible.builtin.import_role:
         name: engineserv

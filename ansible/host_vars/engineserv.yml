@@ -35,3 +35,9 @@ engineserv_data_uuid: 4f849633-70d7-40d0-ace5-30cd44fff1b5
 engineserv_retired_openbao_approles: [engine, engine-migrate]
 engineserv_retired_databases: [engine]
 engineserv_retired_logins: [engine_migrate, engine_runtime, engine_inbox, engine_backup]
+
+# The SCRAM verifiers of Jev's logins, read only when engineserv_jev_enabled is true.
+engineserv_jev_verifiers:
+  jev_migrate: "{{ lookup('vault_secret', 'engineserv jev database verifiers', field='jev_migrate') }}"
+  jev_runtime: "{{ lookup('vault_secret', 'engineserv jev database verifiers', field='jev_runtime') }}"
+  jev_read: "{{ lookup('vault_secret', 'engineserv jev database verifiers', field='jev_read') }}"

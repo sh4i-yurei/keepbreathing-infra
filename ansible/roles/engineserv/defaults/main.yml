@@ -10,3 +10,6 @@ engineserv_postgres_stop_timeout: 60
 engineserv_retired_databases: []
 engineserv_retired_logins: []
 engineserv_drop_retired_databases: false
+# Makes the jev database, its four logins and their access rules. It then also needs
+# engineserv_jev_verifiers, which has no default.
+engineserv_jev_enabled: false

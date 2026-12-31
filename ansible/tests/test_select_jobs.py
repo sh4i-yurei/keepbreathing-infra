@@ -675,10 +675,8 @@ def test_workflow_jobs():
         assert "if" not in jobs[job]
     assert jobs["tailscale"] == {
         "permissions": {"contents": "read", "id-token": "write"},
-        "uses": (
-            "sh4i-yurei/ci-workflows/.github/workflows/tailscale.yml"
-            "@7fc3405fc4a917bfcc75e5715aa3e2415c784230"
-        ),
+        # test_ci_python.py checks the commit this job names.
+        "uses": jobs["tailscale"]["uses"],
         "with": {"policy_file": "tailscale/policy.hujson"},
         "secrets": {
             "TS_OAUTH_ID": "TJqYefgm8i11CNTRL-kUwqkM65vS11CNTRL",

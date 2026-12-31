@@ -179,9 +179,12 @@ def test_policy_row_says_ci_checks_the_policy():
 def test_python_job_and_pull_request_trigger() -> None:
     data = workflow()
     assert data["on"] == {"push": {"branches": ["main"]}, "pull_request": {}}
-    assert data["jobs"]["python"]["uses"] == (
-        "sh4i-yurei/ci-workflows/.github/workflows/python.yml"
-        "@7fc3405fc4a917bfcc75e5715aa3e2415c784230"
+    # The commit moves with each update, so only its form is fixed, and both callers name the same one.
+    prefix, _, commit = data["jobs"]["python"]["uses"].partition("@")
+    assert prefix == "sh4i-yurei/ci-workflows/.github/workflows/python.yml"
+    assert re.fullmatch(r"[0-9a-f]{40}", commit)
+    assert data["jobs"]["tailscale"]["uses"] == (
+        f"sh4i-yurei/ci-workflows/.github/workflows/tailscale.yml@{commit}"
     )
     assert data["jobs"]["python"]["with"] == {
         "coverage_floor": "100",

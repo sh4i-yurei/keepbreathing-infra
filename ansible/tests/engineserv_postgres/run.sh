@@ -533,7 +533,7 @@ expect_recap "$work/jev-on.log" 'changed=[1-9][0-9]*.*failed=0' 'switching Jev o
 [[ -z $(stored jev_backup) ]] || fail 'jev_backup has a password'
 [[ $(sql "SELECT string_agg(pg_get_userbyid(a.grantee), ',' ORDER BY pg_get_userbyid(a.grantee)) FROM pg_database d, LATERAL aclexplode(d.datacl) a WHERE d.datname = 'jev' AND a.privilege_type = 'CONNECT';") == jev_backup,jev_migrate,jev_read,jev_runtime ]] || fail 'CONNECT on jev differs'
 [[ $(jev_sql "SELECT count(*) FROM pg_namespace n, LATERAL aclexplode(n.nspacl) a WHERE n.nspname = 'public' AND a.grantee = 'jev_backup'::regrole AND a.privilege_type = 'USAGE';") == 1 ]] || fail 'jev_backup has no USAGE of its own'
-[[ $(jev_sql "SELECT string_agg(defaclobjtype::text, ',' ORDER BY defaclobjtype::text) FROM pg_default_acl WHERE defaclrole = 'jev_migrate'::regrole;") == S,r ]] || fail 'the default privileges differ'
+[[ $(jev_sql "SELECT string_agg(defaclobjtype::text, ',' ORDER BY defaclobjtype::text COLLATE \"C\") FROM pg_default_acl WHERE defaclrole = 'jev_migrate'::regrole;") == S,r ]] || fail 'the default privileges differ'
 [[ $(sql 'SELECT count(*) FROM pg_hba_file_rules WHERE error IS NULL;') == 5 ]] || fail 'the access rules differ'
 [[ $(sql "SELECT map_name || ' ' || sys_name || ' ' || pg_username FROM pg_ident_file_mappings WHERE error IS NULL;") == 'backup postgres jev_backup' ]] || fail 'the name map differs'
 printf 'PASS 38 the switch makes the database and its logins\n'

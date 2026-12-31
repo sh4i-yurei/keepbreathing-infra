@@ -85,7 +85,7 @@ sql() {
 }
 psql_tcp() {
   local account=$1 database=$2 password_file=${3:-.pgpass}
-  as_user podman run --rm --network host \
+  as_user podman run --rm --pod engineserv \
     --volume "$pass_dir:/pass:ro,Z" --env "PGPASSFILE=/pass/$password_file" \
     "$image" psql -X -A -t -w -h 127.0.0.1 -p 5432 -U "$account" -d "$database" -c 'select 1'
 }
@@ -165,7 +165,6 @@ expected = [
     'Would write /home/pgcheck/.config/containers/systemd/engineserv-postgres.container',
     "Would download docker.io/pgvector/pgvector@sha256:4bdc16048580b56345bca441bffe8d9b45dd2f5d76963808c853df1661df6e00 into pgcheck's storage",
     'Would start engineserv-pod.service',
-    'Would forward tailnet TCP 5432 to 127.0.0.1:5432',
 ]
 assert actual == expected, (actual, expected)
 assert re.search(r'localhost\s+:.*failed=0', output)
@@ -201,7 +200,7 @@ play role "$work/initial.log" pgtest || fail 'first PostgreSQL role run failed'
 [[ $(cat /home/pgtest/.config/engineserv/pg_hba.conf) == $'# Managed by Ansible (roles/engineserv). Edits here are overwritten.\nlocal all postgres peer' ]] || fail 'pg_hba.conf is not the header and the local postgres rule'
 [[ $(sql "SELECT count(*) FROM pg_hba_file_rules;") == 1 ]] || fail 'pg_hba_file_rules does not hold exactly one row'
 [[ $(sql "SELECT type || '|' || array_to_string(database, ',') || '|' || array_to_string(user_name, ',') FROM pg_hba_file_rules;") == 'local|all|postgres' ]] || fail 'the one access rule is not local, all, postgres'
-[[ $(cat "$FAKE_TAILSCALE_CALLS") == 'serve --bg --yes --tcp=5432 tcp://127.0.0.1:5432' ]] || fail 'Tailscale call differs'
+[[ ! -e $FAKE_TAILSCALE_CALLS ]] || fail 'the role called Tailscale with no forward to turn off'
 printf 'PASS 14 first PostgreSQL run\n'
 
 for account in nobody postgres; do
@@ -257,6 +256,34 @@ undo_listener
 listener_pid=
 play listeners-verify "$work/good-listener.log" pgtest || fail 'allowed listeners were refused'
 printf 'PASS 23 foreign listener refused\n'
+
+# A machine that still has the old forward: the port published on the machine and the serve entry.
+# The driver has only the new role, so it makes that state by hand.
+as_user sed -i '/^PodName=engineserv$/a PublishPort=127.0.0.1:5432:5432' /home/pgtest/.config/containers/systemd/engineserv.pod
+as_user systemctl --user daemon-reload
+as_user systemctl --user restart engineserv-pod.service
+published() { as_user podman run --rm --network host "$image" pg_isready -t 1 -h 127.0.0.1 -p 5432 >"$work/published.log" 2>&1; }
+for _ in $(seq 1 30); do
+  if published; then break; fi
+  sleep 1
+done
+published || fail 'the old published port does not answer'
+printf '{"TCP":{"5432":{"TCPForward":"127.0.0.1:5432"}}}\n' >"$FAKE_TAILSCALE_STATUS"
+sql 'CREATE TABLE forward_row (id integer); INSERT INTO forward_row VALUES (34);' >"$work/forward-row.log"
+play role "$work/close.log" pgtest || fail 'closing the port failed'
+python3 - "$FAKE_TAILSCALE_STATUS" <<'PY' || fail 'the tailnet forward is still there'
+import json, pathlib, sys
+assert '5432' not in json.loads(pathlib.Path(sys.argv[1]).read_text()).get('TCP', {})
+PY
+listening=$(ss -ltnH 'sport = :5432') || fail 'ss failed'
+[[ -z $listening ]] || fail "port 5432 still has a listener: $listening"
+[[ $(as_user systemctl --user is-active engineserv-pod.service) == active ]] || fail 'pod is not active after closing the port'
+[[ $(sql 'SELECT id FROM forward_row;') == 34 ]] || fail 'the row did not survive closing the port'
+active_before=$(as_user systemctl --user show -p ActiveEnterTimestamp --value engineserv-pod.service)
+play role "$work/close-again.log" pgtest || fail 'second run after closing the port failed'
+expect_recap "$work/close-again.log" 'changed=0.*failed=0' 'second run after closing the port changed'
+[[ $(as_user systemctl --user show -p ActiveEnterTimestamp --value engineserv-pod.service) == "$active_before" ]] || fail 'pod restarted on the second run after closing the port'
+printf 'PASS 34 old forward and published port removed\n'
 
 # From here the cluster holds what the engine left: its database, four logins, the
 # vector extension and the old access line, beside a decoy that must survive every run.

@@ -77,14 +77,6 @@
 			"ip":  ["443"],
 		},
 
-		// EngineServ's PostgreSQL, forwarded by Tailscale to its loopback port: my own devices,
-		// where the laptop program runs. EngineServ decision 10.
-		{
-			"src": ["autogroup:member"],
-			"dst": ["tag:engine"],
-			"ip":  ["5432"],
-		},
-
 		// The Workstation model service: llama-swap behind Tailscale Serve on the workstation, for
 		// my own devices and EngineServ, on HTTPS only. Workstation model service decision 3.
 		{
@@ -288,7 +280,6 @@
 			"src":    "laptop",
 			"accept": [
 				"svc:vault:443", "svc:ntfy:443", "svc:grafana:443", "svc:openbao:443",
-				"tag:engine:5432",
 				"tag:hub:22", "tag:vault:22", "tag:bastion:22", "tag:engine:22",
 				"100.116.181.55:22", "100.116.219.6:22",
 				"tag:house-test:22",
@@ -296,7 +287,7 @@
 				"workstation:443",
 			],
 			"deny": [
-				"10.128.0.3:22", "tag:staging:22", "tag:hub:5432", "svc:tofu-state:443",
+				"10.128.0.3:22", "tag:staging:22", "tag:hub:5432", "tag:engine:5432", "svc:tofu-state:443",
 				"100.116.219.6:2222", "100.116.181.55:2222",
 			],
 		},

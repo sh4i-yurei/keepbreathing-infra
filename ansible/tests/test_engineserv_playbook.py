@@ -84,6 +84,14 @@ def test_play_order_and_hosts() -> None:
         for role in ("node_exporter", "journal_gateway")
     )
     assert not any(task.startswith("podman_exporter : ") for task in services)
+    engineserv = play_tasks(listed.stdout, "EngineServ")
+    closing = [
+        "engineserv : Turn off tailnet TCP 5432",
+        "engineserv : Require no tailnet forward on TCP 5432",
+        "engineserv : Reject PostgreSQL listeners on the machine",
+    ]
+    assert [task for task in engineserv if task in closing] == closing
+    assert [task for task in engineserv if "forward" in task.lower()] == [closing[1]]
     exporter = play_tasks(listed.stdout, "EngineServ's container exporter")
     assert exporter and all(task.startswith("podman_exporter : ") for task in exporter)
     for forbidden in (

@@ -62,9 +62,7 @@ def test_hba_allows_only_the_local_superuser(tmp_path: Path) -> None:
 def test_pod_and_container_boundary(tmp_path: Path) -> None:
     pod = render(tmp_path, "engineserv.pod.j2")
     container = render(tmp_path, "engineserv-postgres.container.j2")
-    assert [line for line in pod.splitlines() if line.startswith("PublishPort=")] == [
-        "PublishPort=127.0.0.1:5432:5432"
-    ]
+    assert [line for line in pod.splitlines() if line.startswith("PublishPort=")] == []
     assert [line for line in pod.splitlines() if line.startswith("UserNS=")] == [
         "UserNS=keep-id:uid=999,gid=999"
     ]

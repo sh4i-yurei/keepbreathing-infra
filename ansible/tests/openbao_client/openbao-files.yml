@@ -1,0 +1,29 @@
+---
+- name: Try OpenBao secret files
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  become: false
+  roles:
+    - openbao_files
+  vars:
+    openbao_files_address: http://127.0.0.1:18300
+    openbao_files_sets:
+      - approle: credsvc
+        account: bltest
+        container_uid: 10001
+        mapped_uid: 999
+        files:
+          - name: pgpass
+            secret: credsvc/database-password
+            line: '127.0.0.1:5432:jev:jev_runtime:'
+          - name: api-key
+            secret: credsvc/api-key
+      - approle: credtwo
+        account: blother
+        container_uid: 10001
+        mapped_uid: 999
+        files:
+          - name: pgpass
+            secret: credtwo/database-password
+            line: '127.0.0.1:5432:jev:jev_read:'

@@ -4,7 +4,9 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
+import tempfile
 
 
 ANSIBLE = Path(__file__).resolve().parents[1]
@@ -12,7 +14,11 @@ ANSIBLE = Path(__file__).resolve().parents[1]
 
 def run(*arguments: str) -> subprocess.CompletedProcess[str]:
     env = {key: os.environ[key] for key in ("PATH", "HOME")}
-    env.update(ANSIBLE_CONFIG=str(ANSIBLE / "ansible.cfg"), ANSIBLE_NOCOLOR="1")
+    env.update(
+        ANSIBLE_CONFIG=str(ANSIBLE / "ansible.cfg"),
+        ANSIBLE_NOCOLOR="1",
+        ANSIBLE_LOCAL_TEMP=tempfile.gettempdir(),
+    )
     return subprocess.run(
         arguments, cwd=ANSIBLE, env=env, capture_output=True, text=True
     )
@@ -59,9 +65,10 @@ def test_play_order_and_hosts() -> None:
         "Baseline",
         "Access",
         "EngineServ's exporters and journal gateway",
+        "EngineServ's OpenBao credentials",
+        "EngineServ's secret files",
         "EngineServ",
         "EngineServ's container exporter",
-        "EngineServ's OpenBao credentials",
     ]
     listed = run("ansible-playbook", "playbooks/engineserv.yml", "--list-tasks")
     assert listed.returncode == 0, listed.stdout + listed.stderr
@@ -84,6 +91,10 @@ def test_play_order_and_hosts() -> None:
         for role in ("node_exporter", "journal_gateway")
     )
     assert not any(task.startswith("podman_exporter : ") for task in services)
+    secret_files = play_tasks(listed.stdout, "EngineServ's secret files")
+    assert secret_files and all(
+        task.startswith("openbao_files : ") for task in secret_files
+    )
     engineserv = play_tasks(listed.stdout, "EngineServ")
     closing = [
         "engineserv : Turn off tailnet TCP 5432",
@@ -108,6 +119,109 @@ def test_play_order_and_hosts() -> None:
     assert listed_plays(hosts.stdout) == [(title, {"engineserv"}) for title in titles]
 
 
+def rendered_secret_vars(tmp_path: Path, enabled: bool) -> dict:
+    inventory = tmp_path / "inventory"
+    inventory.mkdir(parents=True)
+    shutil.copy2(ANSIBLE / "inventory.ini", inventory / "inventory.ini")
+    shutil.copytree(ANSIBLE / "host_vars", inventory / "host_vars")
+    (inventory / "group_vars").mkdir()
+    (inventory / "group_vars/all.yml").write_text(
+        "---\ntailnet_domain: tail4cf2f3.ts.net\nopenbao_address: 'https://openbao.{{ tailnet_domain }}'\n"
+    )
+    host_file = inventory / "host_vars/engineserv.yml"
+    if enabled:
+        host_file.write_text(
+            host_file.read_text().replace(
+                "engineserv_jev_enabled: false", "engineserv_jev_enabled: true"
+            )
+        )
+    play = tmp_path / "render.yml"
+    play.write_text(
+        "---\n- hosts: hub\n  connection: local\n  gather_facts: false\n  become: false\n  tasks:\n    - ansible.builtin.debug:\n        msg: >-\n          {{ {'hub': openbao_approles, 'engine': hostvars['engineserv'].engineserv_openbao_approles, 'sets': hostvars['engineserv'].openbao_files_sets, 'address': hostvars['engineserv'].openbao_files_address} | to_json }}\n"
+    )
+    result = run("ansible-playbook", "-i", str(inventory / "inventory.ini"), str(play))
+    assert result.returncode == 0, result.stdout + result.stderr
+    line = re.search(r'^    "msg": (".*")$', result.stdout, re.MULTILINE)
+    assert line, result.stdout
+    return json.loads(json.loads(line.group(1)))
+
+
+def test_o2_switch_controls_only_jev_approles(tmp_path: Path) -> None:
+    off = rendered_secret_vars(tmp_path / "off", False)
+    assert off["engine"] == [] and off["sets"] == []
+    assert [entry["name"] for entry in off["hub"]] == [
+        "restore-check",
+        "openbao-snapshot",
+        "ticket-band",
+        "grafana",
+    ]
+    on = rendered_secret_vars(tmp_path / "on", True)
+    assert [entry["name"] for entry in on["hub"]] == [
+        "restore-check",
+        "openbao-snapshot",
+        "ticket-band",
+        "grafana",
+        "jev",
+        "jev-migrate",
+        "jev-read",
+    ]
+    assert on["engine"] == ["jev", "jev-migrate", "jev-read"]
+    for entry in on["hub"][4:]:
+        assert entry == {
+            "name": entry["name"],
+            "files": False,
+            "bound_cidrs": ["100.107.182.46/32", "fd7a:115c:a1e0::1331:b62f/128"],
+        }
+    assert not set(on["engine"]) & {"engine", "engine-migrate"}
+
+
+def test_o3_exact_secret_file_settings(tmp_path: Path) -> None:
+    rendered = rendered_secret_vars(tmp_path / "on", True)
+    assert rendered["address"] == "https://openbao.tail4cf2f3.ts.net"
+    assert rendered["sets"] == [
+        {
+            "approle": "jev",
+            "account": "keepbreath9",
+            "container_uid": 10001,
+            "mapped_uid": 999,
+            "files": [
+                {
+                    "name": "pgpass",
+                    "secret": "jev/database-password",
+                    "line": "127.0.0.1:5432:jev:jev_runtime:",
+                },
+                {"name": "typesafe-api-key", "secret": "jev/typesafe-api-key"},
+            ],
+        },
+        {
+            "approle": "jev-migrate",
+            "account": "keepbreath9",
+            "container_uid": 10001,
+            "mapped_uid": 999,
+            "files": [
+                {
+                    "name": "pgpass",
+                    "secret": "jev-migrate/database-password",
+                    "line": "127.0.0.1:5432:jev:jev_migrate:",
+                }
+            ],
+        },
+        {
+            "approle": "jev-read",
+            "account": "keepbreath9",
+            "container_uid": 10001,
+            "mapped_uid": 999,
+            "files": [
+                {
+                    "name": "pgpass",
+                    "secret": "jev-read/database-password",
+                    "line": "127.0.0.1:5432:jev:jev_read:",
+                }
+            ],
+        },
+    ]
+
+
 def test_jev_tasks_follow_their_postgresql_tasks() -> None:
     listed = run("ansible-playbook", "playbooks/engineserv.yml", "--list-tasks")
     assert listed.returncode == 0, listed.stdout + listed.stderr
@@ -115,7 +229,10 @@ def test_jev_tasks_follow_their_postgresql_tasks() -> None:
     for before, first in (
         ("Require safe retired login names", "Require a true or false Jev switch"),
         ("Drop the retired logins", "Read Jev's logins and database"),
-        ("Require the retired logins to be gone", "Read the account Jev's check runs as"),
+        (
+            "Require the retired logins to be gone",
+            "Read the account Jev's check runs as",
+        ),
     ):
         following = tasks[tasks.index(f"engineserv : {before}") + 1]
         assert following == f"engineserv : {first}"

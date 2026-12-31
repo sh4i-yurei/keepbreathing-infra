@@ -43,6 +43,14 @@ credential_paths=(/etc/credstore.encrypted/credsvc-role-id /etc/credstore.encryp
 for path in "${credential_paths[@]}"; do
   if [[ -e $path || -L $path ]]; then fail "$path already exists"; fi
 done
+secret_file_paths=(/etc/openbao-files /etc/tmpfiles.d/openbao-files.conf
+  /usr/local/libexec/openbao-files /run/openbao-files
+  /etc/systemd/system/openbao-files-credsvc.service
+  /etc/systemd/system/openbao-files-credtwo.service
+  /etc/systemd/system/openbao-files-credtwo.service.d)
+for path in "${secret_file_paths[@]}"; do
+  if [[ -e $path || -L $path ]]; then fail "$path already exists"; fi
+done
 if listening 8200; then fail '127.0.0.1:8200 is already in use'; fi
 if listening 18300; then fail '127.0.0.1:18300 is already in use'; fi
 if listening 18083; then fail '127.0.0.1:18083 is already in use'; fi
@@ -81,6 +89,14 @@ undo_client_files() {
   rm -rf -- /etc/openbao
 }
 undo_add 'remove /usr/local/bin/openbao-read, /usr/local/bin/openbao-podman-secret and /etc/openbao' undo_client_files
+undo_secret_files() {
+  systemctl disable --now --quiet openbao-files-credsvc.service openbao-files-credtwo.service 2>/dev/null || true
+  rm -f -- /etc/systemd/system/openbao-files-credsvc.service /etc/systemd/system/openbao-files-credtwo.service
+  rm -rf -- /etc/systemd/system/openbao-files-credtwo.service.d /etc/openbao-files /run/openbao-files
+  rm -f -- /etc/tmpfiles.d/openbao-files.conf /usr/local/libexec/openbao-files
+  systemctl daemon-reload
+}
+undo_add 'remove only openbao-files driver files and units' undo_secret_files
 # Registered after the accounts' undo, so it runs first: the timer is gone before tbclient is. The
 # disable is quiet, because the job requires the driver's success line to be its last.
 undo_digest() {
@@ -341,12 +357,13 @@ secrets = [os.environ[name] for name in ('TEST_SEAL_KEY', 'TEST_ADMIN_PASSWORD',
 secrets += [path.read_text() for path in work.glob('*-id')]
 # The two Podman test values, read from their pattern files so no command line holds them.
 secrets += [(patterns / name).read_text().rstrip('\n') for name in ('pod-one', 'pod-two')]
+secrets += (patterns / 'openbao-files-values').read_text().splitlines()
 # The receiver's App key, one entry per base64 body line, so a log holding any one line is caught.
 key_lines = (patterns / 'app-key-body').read_text().splitlines()
 assert len(key_lines) > 20, len(key_lines)
 secrets += key_lines
 saved = int((work / 'cred-saved-count').read_text())
-assert len(secrets) == 11 + len(key_lines) + saved, len(secrets)
+assert len(secrets) == 14 + len(key_lines) + saved, len(secrets)
 logs = sorted(work.glob('*.log'))
 assert len(logs) > 10, logs
 for path in logs:
@@ -1382,6 +1399,180 @@ for bad in ../credsvc Credsvc 'credsvc-two*'; do
   [[ $(credential_listing) == "$listing_before" ]] || fail "refusing $bad must leave the credential folder unchanged"
 done
 [[ ! -e /etc/credsvc-role-id ]] || fail 'a path outside the credential folder must not be made or touched'
+
+# D3: the credential-removal cases above took credsvc away, so restore both sign-ins.
+play credential -e '{"credential_approles":["credsvc","credtwo"]}'
+api_expect 200 'file password one' POST secret/data/credsvc/database-password admin_token '{"data":{"value":"files-driver-password-one"}}'
+api_expect 200 'file key one' POST secret/data/credsvc/api-key admin_token '{"data":{"value":"files-driver-key-one"}}'
+api_expect 200 'file password two' POST secret/data/credtwo/database-password admin_token '{"data":{"value":"files-driver-password-two"}}'
+printf '%s\n' files-driver-password-one files-driver-key-one files-driver-password-two >"$patterns/openbao-files-values"
+python3 - "$work/files-base.json" <<'PY'
+import json, sys, yaml
+playbook = yaml.safe_load(open('tests/openbao_client/openbao-files.yml'))
+with open(sys.argv[1], 'w') as stream:
+    json.dump({'openbao_files_sets': playbook[0]['vars']['openbao_files_sets']}, stream)
+PY
+files_sets=$work/files-base.json
+files_play() { play openbao-files -e "@$files_sets" "$@"; }
+files_fails() {
+  local label=$1 message=$2
+  shift 2
+  play_fails "$label" openbao-files "$message" -e "@$files_sets" "$@"
+}
+files_variant() {
+  python3 - "$work/files-base.json" "$work/files-$1.json" "$1" <<'PY'
+import json, sys
+data = json.load(open(sys.argv[1]))
+kind = sys.argv[3]
+if kind == 'no-account':
+    for item in data['openbao_files_sets']:
+        item['account'] = 'blnone'
+elif kind == 'late':
+    data['openbao_files_sets'][1]['files'][0]['secret'] = 'credtwo/late'
+elif kind == 'cross':
+    data['openbao_files_sets'][1]['files'][0]['secret'] = 'credsvc/database-password'
+elif kind == 'line':
+    data['openbao_files_sets'][0]['files'][0]['line'] = '127.0.0.1:5432:jev:jev_migrate:'
+else:
+    raise AssertionError(kind)
+with open(sys.argv[2], 'w') as stream:
+    json.dump(data, stream)
+PY
+  files_sets=$work/files-$1.json
+}
+files_tick() { systemctl show -p ExecMainStartTimestampMonotonic --value "openbao-files-$1.service"; }
+files_owner() {
+  local start
+  start=$(awk -F: -v account="$1" '$1 == account {print $2; exit}' /etc/subuid)
+  [[ -n $start ]] || fail "$1 must have a subordinate range"
+  printf '%s' "$((start + 10000))"
+}
+files_variant no-account
+files_play --check --diff
+for name in credsvc credtwo; do
+  grep -Fq "Would start openbao-files-$name.service" "$last_play_log" || fail "D3 $name must be named"
+done
+[[ ! -e /etc/openbao-files && ! -e /run/openbao-files ]] || fail 'D3 check mode must write nothing'
+files_sets=$work/files-base.json
+
+# D1, D2: each sign-in reads its own paths; a repeat changes and starts nothing.
+files_play
+for pair in credsvc:bltest credtwo:blother; do
+  name=${pair%%:*} account=${pair#*:}
+  [[ $(stat -c '%u %a %F' "/run/openbao-files/$name/pgpass") == "$(files_owner "$account") 400 regular file" ]] || fail "D1 $name mode or owner"
+  [[ $(systemctl is-enabled "openbao-files-$name.service") == enabled ]] || fail "D1 $name must be enabled"
+  journalctl -u "openbao-files-$name.service" --no-pager >"$work/files-$name-journal.log"
+  grep -Fq "openbao-files: $name:" "$work/files-$name-journal.log" || fail "D1 $name journal must have success"
+done
+[[ $(stat -c '%u %a %F' /run/openbao-files/credsvc/api-key) == "$(files_owner bltest) 400 regular file" ]] || fail 'D1 key mode or owner'
+printf '127.0.0.1:5432:jev:jev_runtime:files-driver-password-one\n' | cmp -s - /run/openbao-files/credsvc/pgpass || fail 'D1 first password content'
+printf 'files-driver-key-one\n' | cmp -s - /run/openbao-files/credsvc/api-key || fail 'D1 key content'
+printf '127.0.0.1:5432:jev:jev_read:files-driver-password-two\n' | cmp -s - /run/openbao-files/credtwo/pgpass || fail 'D1 second password content'
+before_one=$(files_tick credsvc)
+before_two=$(files_tick credtwo)
+files_play
+recap "$last_play_log" 0
+[[ $(files_tick credsvc) == "$before_one" && $(files_tick credtwo) == "$before_two" ]] || fail 'D2 services must not run again'
+
+# D4: a missing value leaves the old file and systemd keeps trying; a new value arrives by itself.
+install -d -m 0755 /etc/systemd/system/openbao-files-credtwo.service.d
+printf '[Service]\nRestartSec=2\n' >/etc/systemd/system/openbao-files-credtwo.service.d/driver-retry.conf
+systemctl daemon-reload
+files_variant late
+files_fails missing-secret 'openbao_files: credtwo: the secrets did not arrive; see journalctl -u openbao-files-credtwo.service'
+[[ $(systemctl show -p Result --value openbao-files-credtwo.service) != success ]] || fail 'D4 failed service must still be retrying'
+printf '127.0.0.1:5432:jev:jev_read:files-driver-password-two\n' | cmp -s - /run/openbao-files/credtwo/pgpass || fail 'D4 old file must stay'
+api_expect 200 'late secret write' POST secret/data/credtwo/late admin_token '{"data":{"value":"files-driver-password-two"}}'
+for ((attempt=0; attempt<30; attempt++)); do
+  [[ $(systemctl show -p Result --value openbao-files-credtwo.service) == success ]] && break
+  sleep 2
+done
+[[ $(systemctl show -p Result --value openbao-files-credtwo.service) == success ]] || fail 'D4 retry must recover without Ansible'
+files_sets=$work/files-base.json
+files_play
+
+# D5 repairs a missing file and a wrong owner, with the other set undisturbed.
+before_two=$(files_tick credtwo)
+rm /run/openbao-files/credsvc/pgpass
+files_play
+[[ $(files_tick credtwo) == "$before_two" ]] || fail 'D5 other set must stay idle'
+chown root:root /run/openbao-files/credsvc/pgpass
+files_play
+[[ $(stat -c %u /run/openbao-files/credsvc/pgpass) == "$(files_owner bltest)" ]] || fail 'D5 owner must be repaired'
+[[ $(files_tick credtwo) == "$before_two" ]] || fail 'D5 other set must stay idle twice'
+
+# D6: the second AppRole has no policy for the first one's value.
+files_variant cross
+files_fails cross-secret 'openbao_files: credtwo: the secrets did not arrive; see journalctl -u openbao-files-credtwo.service'
+journalctl -u openbao-files-credtwo.service --no-pager >"$work/files-cross-journal.log"
+grep -Fq 'credsvc/database-password answered 403' "$work/files-cross-journal.log" || fail 'D6 cross read must answer 403'
+files_sets=$work/files-base.json
+files_play
+
+# D7 changes only one set's line.
+before_two=$(files_tick credtwo)
+files_variant line
+files_play
+grep -Fq 'jev_migrate:files-driver-password-one' /run/openbao-files/credsvc/pgpass || fail 'D7 new line must arrive'
+[[ $(files_tick credtwo) == "$before_two" ]] || fail 'D7 other service must stay idle'
+files_sets=$work/files-base.json
+files_play
+
+# D8: a second unchanged role run also fails while the old value stays.
+files_variant late
+api_expect 204 'late secret removal' DELETE secret/metadata/credtwo/late admin_token
+files_fails first-failed-change 'openbao_files: credtwo: the secrets did not arrive; see journalctl -u openbao-files-credtwo.service'
+files_fails unchanged-failed-change 'openbao_files: credtwo: the secrets did not arrive; see journalctl -u openbao-files-credtwo.service'
+printf '127.0.0.1:5432:jev:jev_read:files-driver-password-two\n' | cmp -s - /run/openbao-files/credtwo/pgpass || fail 'D8 old value must stay'
+files_sets=$work/files-base.json
+files_play
+rm -rf -- /etc/systemd/system/openbao-files-credtwo.service.d
+systemctl daemon-reload
+
+# D9 and D10: unit restart policy and folders at a simulated boot.
+for name in credsvc credtwo; do
+  unit=openbao-files-$name.service
+  [[ $(systemctl show -p Restart --value "$unit") == on-failure ]] || fail "D9 $unit restart"
+  [[ $(systemctl show -p RestartUSec --value "$unit") == 30s ]] || fail "D9 $unit interval"
+  [[ $(systemctl show -p StartLimitIntervalUSec --value "$unit") == 0 ]] || fail "D9 $unit unlimited starts"
+  [[ $(systemctl show -p TimeoutStartUSec --value "$unit") == 1min ]] || fail "D9 $unit timeout"
+  systemctl cat "$unit" | grep -Fq 'Wants=network-online.target' || fail "D9 $unit Wants"
+  systemctl cat "$unit" | grep -Fq 'After=network-online.target' || fail "D9 $unit After"
+done
+systemctl stop openbao-files-credsvc.service openbao-files-credtwo.service
+rm -rf -- /run/openbao-files
+systemd-tmpfiles --create /etc/tmpfiles.d/openbao-files.conf
+for name in credsvc credtwo; do
+  [[ $(stat -c '%U %a %F' "/run/openbao-files/$name") == 'root 755 directory' ]] || fail "D10 $name folder at boot"
+  [[ ! -e /run/openbao-files/$name/pgpass ]] || fail "D10 $name value must wait"
+  systemctl start "openbao-files-$name.service"
+  [[ -f /run/openbao-files/$name/pgpass ]] || fail "D10 $name value must return"
+done
+
+# D11: hand edits are repaired and their services run again.
+printf '\n# driver edit\n' >>/usr/local/libexec/openbao-files
+before_one=$(files_tick credsvc)
+before_two=$(files_tick credtwo)
+files_play
+cmp -s roles/openbao_files/files/openbao-files.py /usr/local/libexec/openbao-files || fail 'D11 program must be restored'
+[[ $(files_tick credsvc) != "$before_one" && $(files_tick credtwo) != "$before_two" ]] || fail 'D11 both services must run after program repair'
+printf '\n# driver edit\n' >>/etc/systemd/system/openbao-files-credsvc.service
+before_one=$(files_tick credsvc)
+before_two=$(files_tick credtwo)
+files_play
+[[ $(files_tick credsvc) != "$before_one" && $(files_tick credtwo) == "$before_two" ]] || fail 'D11 only edited unit must run'
+
+# D12: dry runs predict only the damaged set and never start it.
+files_play --check --diff
+recap "$last_play_log" 0
+rm /run/openbao-files/credsvc/api-key
+before_one=$(files_tick credsvc)
+files_play --check --diff
+grep -Fq 'Would start openbao-files-credsvc.service' "$last_play_log" || fail 'D12 damaged set must be named'
+if grep -Fq 'Would start openbao-files-credtwo.service' "$last_play_log"; then fail 'D12 healthy set must stay quiet'; fi
+[[ ! -e /run/openbao-files/credsvc/api-key && $(files_tick credsvc) == "$before_one" ]] || fail 'D12 dry run must repair or start nothing'
+files_play
+printf 'openbao-files: D1-D12 passed\n'
 
 rm -f -- "${credential_paths[@]}"
 undo_systemd_run_standin

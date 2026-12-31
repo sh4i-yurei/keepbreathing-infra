@@ -36,7 +36,7 @@ def test_the_snapshot_approle_and_the_backup_role_use_the_backup_account():
     hub = read("host_vars/hub.yml")
     snapshot = [
         approle
-        for approle in hub["openbao_approles"]
+        for approle in hub["hub_openbao_approles"]
         if approle["name"] == "openbao-snapshot"
     ]
     assert [approle["account"] for approle in snapshot] == ["{{ backup_server_user }}"]
@@ -69,6 +69,8 @@ def test_the_restore_checks_sign_in_as_ansible_and_compare_the_shared_test_value
     hub = read("host_vars/hub.yml")
     shared = read("group_vars/all.yml")
     config_defaults = read("roles/openbao_config/defaults/main.yml")
-    assert hub.get("openbao_backup_ansible_password") == "{{ openbao_ansible_password }}"
+    assert (
+        hub.get("openbao_backup_ansible_password") == "{{ openbao_ansible_password }}"
+    )
     assert shared.get("openbao_restore_check_value") == "restore-check-test"
     assert "openbao_restore_check_value" not in config_defaults

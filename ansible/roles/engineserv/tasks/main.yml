@@ -24,10 +24,10 @@
 - name: Verify EngineServ's PostgreSQL
   ansible.builtin.import_tasks: postgres-verify.yml
 
-- name: Forward EngineServ's PostgreSQL over the tailnet
+- name: Turn off the tailnet's way to EngineServ's PostgreSQL
   ansible.builtin.import_tasks: tailscale-tcp.yml
 
-- name: Verify EngineServ's PostgreSQL forward
+- name: Verify the tailnet has no way to EngineServ's PostgreSQL
   ansible.builtin.import_tasks: tailscale-tcp-verify.yml
 
 - name: Verify EngineServ's PostgreSQL listeners

@@ -1,5 +1,5 @@
 ---
-- name: Configure EngineServ's PostgreSQL and tailnet path
+- name: Configure EngineServ's PostgreSQL and close its tailnet path
   hosts: localhost
   connection: local
   gather_facts: false
@@ -21,11 +21,11 @@
       ansible.builtin.import_role:
         name: engineserv
         tasks_from: postgres-verify
-    - name: Configure the tailnet TCP forward
+    - name: Turn off the tailnet TCP forward
       ansible.builtin.import_role:
         name: engineserv
         tasks_from: tailscale-tcp
-    - name: Verify the tailnet TCP forward
+    - name: Verify the tailnet TCP forward is off
       ansible.builtin.import_role:
         name: engineserv
         tasks_from: tailscale-tcp-verify

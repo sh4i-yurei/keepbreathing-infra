@@ -24,12 +24,30 @@ else:
         and re.fullmatch(r"--tcp=(\d+)", args[3])
         and re.fullmatch(r"tcp://(.+)", args[4])
     )
+    off = (
+        len(args) == 3
+        and args[0] == "serve"
+        and args[2] == "off"
+        and re.fullmatch(r"--tcp=(\d+)", args[1])
+    )
+    static = os.environ.get("FAKE_TAILSCALE_STATIC") == "1"
     if forward:
-        if os.environ.get("FAKE_TAILSCALE_STATIC") != "1":
+        if not static:
             status = json.loads(status_path.read_text())
             status.setdefault("TCP", {})[args[3].removeprefix("--tcp=")] = {
                 "TCPForward": args[4].removeprefix("tcp://")
             }
+            status_path.write_text(json.dumps(status, indent=2) + "\n")
+    elif off:
+        status = json.loads(status_path.read_text())
+        port = off.group(1)
+        if port not in status.get("TCP", {}):
+            print(f"fake-tailscale: no serve entry for TCP {port}", file=sys.stderr)
+            sys.exit(1)
+        if not static:
+            del status["TCP"][port]
+            if not status["TCP"]:
+                del status["TCP"]
             status_path.write_text(json.dumps(status, indent=2) + "\n")
     else:
         print("fake-tailscale: unsupported arguments: " + " ".join(args), file=sys.stderr)

@@ -1,4 +1,4 @@
-"""Identify listeners that violate EngineServ's PostgreSQL port boundary."""
+"""List the listeners on EngineServ's PostgreSQL port, where none may be."""
 
 import re
 
@@ -9,9 +9,9 @@ _ROW = re.compile(r"^LISTEN\s+\d+\s+\d+\s+(\S+)\s+(\S+)(?:\s+(.*))?$")
 _PROCESS = re.compile(r'\("([^"\n]+)",pid=\d+,fd=\d+\)')
 
 
-def ss_listeners(output: str, port: int, tailnet_addresses: list[str]) -> list[str]:
-    """Return disallowed local address and process pairs on the requested port."""
-    bad = []
+def ss_listeners(output: str, port: int) -> list[str]:
+    """Return the local address and process pairs listening on the requested port."""
+    found = []
     for raw in output.splitlines():
         row = raw.strip()
         if not row:
@@ -36,17 +36,8 @@ def ss_listeners(output: str, port: int, tailnet_addresses: list[str]) -> list[s
                 raise AnsibleFilterError(f"ss_listeners: cannot read line: {row}")
         else:
             raise AnsibleFilterError(f"ss_listeners: cannot read line: {row}")
-        allowed_tailnet = {
-            f"{ip}%tailscale0:{port}" if ":" not in ip else f"[{ip}]%tailscale0:{port}"
-            for ip in tailnet_addresses
-        }
-        for process in processes:
-            allowed = (
-                address == f"127.0.0.1:{port}" and process in {"pasta", "pasta.avx2"}
-            ) or (address in allowed_tailnet and process == "tailscaled")
-            if not allowed:
-                bad.append(f"{address} {process}")
-    return bad
+        found.extend(f"{address} {process}" for process in processes)
+    return found
 
 
 class FilterModule:

@@ -137,10 +137,28 @@
     label: "{{ openbao_files_set.approle }}"
   register: openbao_files_units
 
-- name: Reload systemd for changed fetch units
+- name: Read the previous fetch result and start time
+  ansible.builtin.command:
+    argv:
+      - systemctl
+      - show
+      - --timestamp=unix
+      - -p
+      - ActiveState,Result,ExecMainStartTimestampMonotonic,ExecMainStartTimestamp,NeedDaemonReload
+      - "openbao-files-{{ item.approle }}.service"
+  changed_when: false
+  check_mode: false
+  loop: "{{ openbao_files_sets }}"
+  loop_control:
+    label: "{{ item.approle }}"
+  register: openbao_files_before
+
+- name: Reload systemd for fetch units it has not read
   ansible.builtin.systemd_service:
     daemon_reload: true
-  when: openbao_files_units is changed and not ansible_check_mode
+  when: >-
+    not ansible_check_mode and (openbao_files_units is changed
+    or openbao_files_before.results | selectattr('stdout_lines', 'contains', 'NeedDaemonReload=yes') | list | length > 0)
 
 - name: Enable each fetch unit
   ansible.builtin.systemd_service:
@@ -172,22 +190,24 @@
     label: "{{ item.approle }}"
   register: openbao_files_checks
 
-- name: Read the previous fetch result and start time
+- name: Read when each set's program, map and unit were written
   ansible.builtin.command:
     argv:
-      - systemctl
-      - show
-      - -p
-      - ActiveState,Result,ExecMainStartTimestampMonotonic
-      - "openbao-files-{{ item.approle }}.service"
+      - stat
+      - -c
+      - '%Y'
+      - /usr/local/libexec/openbao-files
+      - "/etc/openbao-files/{{ item.approle }}.json"
+      - "/etc/systemd/system/openbao-files-{{ item.approle }}.service"
   changed_when: false
+  failed_when: false
   check_mode: false
-  when: not ansible_check_mode
   loop: "{{ openbao_files_sets }}"
   loop_control:
     label: "{{ item.approle }}"
-  register: openbao_files_before
+  register: openbao_files_written
 
+# A file written after the last start was never used: that run broke off before its restart.
 - name: Record which AppRoles need a new fetch
   ansible.builtin.set_fact:
     openbao_files_start: >-
@@ -196,10 +216,12 @@
         or (openbao_files_configs.results[set_index].changed | default(false))
         or (openbao_files_units.results[set_index].changed | default(false))
         or (openbao_files_checks.results[set_index].rc | default(1)) != 0
-        or (not ansible_check_mode and
-            ('ActiveState=inactive' not in openbao_files_before.results[set_index].stdout_lines
+        or ((openbao_files_written.results[set_index].stdout_lines + ['0']) | map('int') | max)
+           > (openbao_files_before.results[set_index].stdout
+              | regex_search('(?<=ExecMainStartTimestamp=@)[0-9]+') | default('0', true) | int)
+        or ('ActiveState=inactive' not in openbao_files_before.results[set_index].stdout_lines
              or 'Result=success' not in openbao_files_before.results[set_index].stdout_lines
-             or 'ExecMainStartTimestampMonotonic=0' in openbao_files_before.results[set_index].stdout_lines))
+             or 'ExecMainStartTimestampMonotonic=0' in openbao_files_before.results[set_index].stdout_lines)
       ] }}
   loop: "{{ openbao_files_sets }}"
   loop_control:

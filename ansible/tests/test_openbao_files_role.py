@@ -7,6 +7,7 @@ import re
 import subprocess
 
 import pytest
+import yaml
 
 
 ANSIBLE = Path(__file__).resolve().parents[1]
@@ -113,3 +114,145 @@ def test_r2_second_bad_set_fails_before_any_change(tmp_path, change, reason):
     assert result.returncode == 2, output
     assert f"openbao_files: {second['approle']}: {reason}" in output
     assert re.search(r"localhost\s+: .*changed=0", output)
+
+
+NEEDS_ROOT = {
+    "Enable each fetch unit",
+    "See whether the fetcher is installed",
+    "Check the current files without reading their values",
+}
+STARTED = 1000
+
+
+def decide(
+    tmp_path, *, check_mode, state=("inactive", "success", 5), reload="no", written={}
+):
+    """Run the role's own tasks from reading the last run to starting the fetch.
+
+    The installed files live under tmp_path, systemctl is a stand-in that records its calls,
+    and nothing changed in this run and the files pass their check.
+    """
+    tasks = yaml.safe_load((ANSIBLE / "roles/openbao_files/tasks/main.yml").read_text())
+    names = [task["name"] for task in tasks]
+    first = names.index("Install each AppRole's fetch unit") + 1
+    last = names.index(
+        "Start each required fetch without waiting for a failed start command"
+    )
+    chosen = json.dumps(
+        [task for task in tasks[first : last + 1] if task["name"] not in NEEDS_ROOT]
+    )
+    files = {
+        "program": tmp_path / "openbao-files",
+        "map": tmp_path / "maps" / "first.json",
+        "unit": tmp_path / "units" / "openbao-files-first.service",
+    }
+    for installed, moved in [
+        ("/usr/local/libexec/openbao-files", files["program"]),
+        ("/etc/openbao-files/", f"{files['map'].parent}/"),
+        ("/etc/systemd/system/", f"{files['unit'].parent}/"),
+    ]:
+        chosen = chosen.replace(installed, str(moved))
+    for name, file in files.items():
+        file.parent.mkdir(exist_ok=True)
+        file.write_text(name)
+        os.utime(file, (written.get(name, STARTED - 10),) * 2)
+    calls = tmp_path / "calls"
+    calls.write_text("")
+    show = (
+        f"ActiveState={state[0]}\\nResult={state[1]}\\n"
+        f"ExecMainStartTimestampMonotonic={state[2]}\\n"
+        f"ExecMainStartTimestamp=@{STARTED}\\nNeedDaemonReload={reload}\\n"
+    )
+    systemctl = tmp_path / "systemctl"
+    systemctl.write_text(
+        f'#!/bin/sh\necho "$*" >>{calls}\ncase "$*" in *show*) printf \'{show}\';; esac\n'
+    )
+    systemctl.chmod(0o755)
+    unchanged = {"changed": False, "results": [{"changed": False, "rc": 0}]}
+    play = tmp_path / "decide.yml"
+    play.write_text(
+        json.dumps(
+            [
+                {
+                    "hosts": "localhost",
+                    "connection": "local",
+                    "gather_facts": False,
+                    "become": False,
+                    "vars": {
+                        "openbao_files_sets": [GOOD],
+                        "openbao_files_program": unchanged,
+                        "openbao_files_configs": unchanged,
+                        "openbao_files_units": unchanged,
+                        "openbao_files_checks": unchanged,
+                    },
+                    "tasks": json.loads(chosen),
+                }
+            ]
+        )
+    )
+    result = subprocess.run(
+        ["ansible-playbook", "-i", "localhost,", str(play)] + ["--check"] * check_mode,
+        cwd=ANSIBLE,
+        env={
+            "PATH": f"{tmp_path}:{os.environ['PATH']}",
+            "HOME": os.environ["HOME"],
+            "ANSIBLE_CONFIG": str(ANSIBLE / "ansible.cfg"),
+            "ANSIBLE_NOCOLOR": "1",
+            "ANSIBLE_LOCAL_TEMP": str(tmp_path),
+        },
+        text=True,
+        capture_output=True,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    ran = calls.read_text().splitlines()
+    named = "Would start openbao-files-first.service" in result.stdout
+    started = "restart --no-block openbao-files-first.service" in ran
+    assert not (check_mode and (started or "daemon-reload" in ran)), ran
+    return (named if check_mode else started), "daemon-reload" in ran
+
+
+@pytest.mark.parametrize(
+    "state,needed",
+    [
+        (("activating", "exit-code", 5), True),
+        (("failed", "exit-code", 5), True),
+        (("inactive", "success", 0), True),
+        (("inactive", "success", 5), False),
+    ],
+)
+@pytest.mark.parametrize("check_mode", [True, False])
+def test_a_set_whose_last_run_did_not_end_well_is_started_or_named(
+    tmp_path, check_mode, state, needed
+):
+    assert decide(tmp_path, check_mode=check_mode, state=state)[0] is needed
+
+
+@pytest.mark.parametrize(
+    "written,needed",
+    [
+        ({"program": STARTED + 1}, True),
+        ({"map": STARTED + 1}, True),
+        ({"unit": STARTED + 1}, True),
+        (
+            {"program": STARTED + 0.9, "map": STARTED + 0.9, "unit": STARTED + 0.9},
+            False,
+        ),
+        ({}, False),
+    ],
+)
+@pytest.mark.parametrize("check_mode", [True, False])
+def test_a_file_written_after_the_last_start_needs_a_new_one(
+    tmp_path, check_mode, written, needed
+):
+    """A run that wrote a file and broke off before the restart is caught by the next one."""
+    assert decide(tmp_path, check_mode=check_mode, written=written)[0] is needed
+
+
+@pytest.mark.parametrize(
+    "check_mode,reload,reloaded",
+    [(False, "yes", True), (False, "no", False), (True, "yes", False)],
+)
+def test_a_unit_systemd_has_not_reread_is_reloaded(
+    tmp_path, check_mode, reload, reloaded
+):
+    assert decide(tmp_path, check_mode=check_mode, reload=reload)[1] is reloaded

@@ -1523,11 +1523,43 @@ files_variant late
 api_expect 204 'late secret removal' DELETE secret/metadata/credtwo/late admin_token
 files_fails first-failed-change 'openbao_files: credtwo: the secrets did not arrive; see journalctl -u openbao-files-credtwo.service'
 files_fails unchanged-failed-change 'openbao_files: credtwo: the secrets did not arrive; see journalctl -u openbao-files-credtwo.service'
+before_two=$(files_tick credtwo)
+files_play --check
+[[ $(files_tick credtwo) == "$before_two" ]] || fail 'D13 a dry run must start nothing'
+grep -Fq 'Would start openbao-files-credtwo.service' "$last_play_log" || fail 'D13 a dry run must name the failing set'
+! grep -Fq 'Would start openbao-files-credsvc.service' "$last_play_log" || fail 'D13 a dry run must not name the good set'
 printf '127.0.0.1:5432:jev:jev_read:files-driver-password-two\n' | cmp -s - /run/openbao-files/credtwo/pgpass || fail 'D8 old value must stay'
 files_sets=$work/files-base.json
 files_play
 rm -rf -- /etc/systemd/system/openbao-files-credtwo.service.d
 systemctl daemon-reload
+
+# D13: a run that wrote a file and broke off before the restart is finished by the next one.
+# The waits make each hand-made write at least a whole second newer than the last start.
+sleep 1
+sed -i 's/jev_runtime:/jev_migrate:/' /etc/openbao-files/credsvc.json
+map_written=$(stat -c %y /etc/openbao-files/credsvc.json)
+before_one=$(files_tick credsvc)
+before_two=$(files_tick credtwo)
+files_variant line
+files_play
+[[ $(stat -c %y /etc/openbao-files/credsvc.json) == "$map_written" ]] || fail 'D13 the map must not be written again'
+[[ $(files_tick credsvc) != "$before_one" && $(files_tick credtwo) == "$before_two" ]] || fail 'D13 only the set with the newer map must run'
+printf '127.0.0.1:5432:jev:jev_migrate:files-driver-password-one\n' | cmp -s - /run/openbao-files/credsvc/pgpass || fail 'D13 the file must have the new line'
+files_sets=$work/files-base.json
+files_play
+unit_file=/etc/systemd/system/openbao-files-credsvc.service
+sed -i 's/^RestartSec=30$/RestartSec=31/' "$unit_file"
+systemctl daemon-reload
+sleep 1
+sed -i 's/^RestartSec=31$/RestartSec=30/' "$unit_file"
+[[ $(systemctl show -p NeedDaemonReload --value openbao-files-credsvc.service) == yes ]] || fail 'D13 systemd must not have read the unit yet'
+before_one=$(files_tick credsvc)
+before_two=$(files_tick credtwo)
+files_play
+[[ $(systemctl show -p NeedDaemonReload --value openbao-files-credsvc.service) == no ]] || fail 'D13 systemd must be reloaded'
+[[ $(systemctl show -p RestartUSec --value openbao-files-credsvc.service) == 30s ]] || fail 'D13 the new value must be in use'
+[[ $(files_tick credsvc) != "$before_one" && $(files_tick credtwo) == "$before_two" ]] || fail 'D13 only the set with the newer unit must run'
 
 # D9 and D10: unit restart policy and folders at a simulated boot.
 for name in credsvc credtwo; do

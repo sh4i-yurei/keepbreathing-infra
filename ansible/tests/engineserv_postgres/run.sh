@@ -595,11 +595,15 @@ fi
 printf 'PASS 45 no verifier in the arguments\n'
 
 # D8: each wrong state made by hand, one at a time; the check alone must name it.
+# Each check keeps its own log, so that D9 searches all of them.
+wrong_count=0
 wrong() {
-  local database=$1 make=$2 repair=$3 message=$4
+  local database=$1 make=$2 repair=$3 message=$4 log
+  wrong_count=$((wrong_count + 1))
+  log=$work/jev-wrong-$wrong_count.log
   sql "$make" -d "$database" >"$work/jev-make.log"
-  if play jev-database-verify "$work/jev-wrong.log" pgtest -e "@$jev_new"; then fail "the check accepted: $make"; fi
-  expect_failure "$work/jev-wrong.log" "\"msg\": \"engineserv: $message\""
+  if play jev-database-verify "$log" pgtest -e "@$jev_new"; then fail "the check accepted: $make"; fi
+  expect_failure "$log" "\"msg\": \"engineserv: $message\""
   sql "$repair" -d "$database" >"$work/jev-repair.log"
 }
 wrong postgres 'ALTER DATABASE jev RENAME TO jev_gone;' 'ALTER DATABASE jev_gone RENAME TO jev;' 'database jev is missing'
@@ -637,8 +641,8 @@ wrong jev 'GRANT pg_read_all_data TO jev_backup;' 'REVOKE pg_read_all_data FROM 
 for file in pg_hba.conf pg_ident.conf; do
   cp "/home/pgtest/.config/engineserv/$file" "$work/$file.saved"
   printf 'unreadable\n' | as_user tee -a "/home/pgtest/.config/engineserv/$file" >/dev/null
-  if play jev-database-verify "$work/jev-wrong.log" pgtest -e "@$jev_new"; then fail "the check accepted an unreadable $file"; fi
-  expect_failure "$work/jev-wrong.log" "\"msg\": \"engineserv: PostgreSQL cannot read $file\""
+  if play jev-database-verify "$work/jev-wrong-$file.log" pgtest -e "@$jev_new"; then fail "the check accepted an unreadable $file"; fi
+  expect_failure "$work/jev-wrong-$file.log" "\"msg\": \"engineserv: PostgreSQL cannot read $file\""
   as_user tee "/home/pgtest/.config/engineserv/$file" <"$work/$file.saved" >/dev/null
 done
 play jev-database-verify "$work/jev-right.log" pgtest -e "@$jev_new" || fail 'the check failed once every state was put right'

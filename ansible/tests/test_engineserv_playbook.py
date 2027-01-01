@@ -256,6 +256,14 @@ def test_jev_server_and_check_follow_database_check() -> None:
     assert verify == verify_start + 2
 
 
+def test_jev_purge_comes_after_the_server_check() -> None:
+    listed = run("ansible-playbook", "playbooks/engineserv.yml", "--list-tasks")
+    assert listed.returncode == 0, listed.stdout + listed.stderr
+    tasks = play_tasks(listed.stdout, "EngineServ")
+    check = tasks.index("engineserv : Reject Jev listeners outside loopback")
+    assert tasks[check + 1] == "engineserv : Read Jev's workload account for the purge"
+
+
 def test_uuid_must_end_at_last_hex_digit(tmp_path: Path) -> None:
     play = tmp_path / "uuid.yml"
     play.write_text(

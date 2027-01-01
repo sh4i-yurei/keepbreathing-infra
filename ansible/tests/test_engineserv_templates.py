@@ -250,7 +250,11 @@ def role_tasks(filename: str) -> dict[str, dict]:
 
 
 def run_role_tasks(
-    tmp_path: Path, tasks: list[dict], variables: dict, programs: Path | None = None
+    tmp_path: Path,
+    tasks: list[dict],
+    variables: dict,
+    programs: Path | None = None,
+    check: bool = False,
 ) -> subprocess.CompletedProcess[str]:
     """Run tasks taken from the role, as written, with the given variables."""
     play = {
@@ -273,8 +277,9 @@ def run_role_tasks(
         ANSIBLE_LOCAL_TEMP=tempfile.gettempdir(),
         ANSIBLE_REMOTE_TEMP=tempfile.gettempdir(),
     )
+    mode = ["--check"] if check else []
     return subprocess.run(
-        ["ansible-playbook", "-i", "localhost,", str(playbook)],
+        ["ansible-playbook", "-i", "localhost,", str(playbook), *mode],
         cwd=ANSIBLE,
         env=env,
         capture_output=True,
@@ -356,3 +361,214 @@ def test_jev_check_waits_until_no_restart_is_queued(tmp_path: Path) -> None:
     assert calls.read_text().splitlines() == [
         "--user show jev.service -p Job --value"
     ] * 3
+
+
+PURGE_RUN = (
+    HEADER
+    + """[Unit]
+Description=Clear the text of old Jev records
+
+[Service]
+Type=oneshot
+TimeoutStartSec=600
+ExecStart=/usr/bin/podman run --rm --replace --name jev-purge --pod engineserv --init --read-only --tmpfs /tmp --cap-drop all --security-opt no-new-privileges --env PGHOST=127.0.0.1 --env PGDATABASE=jev --env PGUSER=jev_migrate --env PGPASSFILE=/secrets/pgpass --env "PGOPTIONS=-c lock_timeout=10s -c statement_timeout=5min" --volume /run/openbao-files/jev-migrate:/secrets:ro ghcr.io/sh4i-yurei/jev-decision-layer@sha256:02e253b2c28607251e1406a3069622d0aa7ebafd36867ce5c1aff206c648a6d9 purge
+ExecStopPost=/usr/bin/podman rm --force --ignore --time 0 jev-purge
+"""
+)
+PURGE_SERVICE = (
+    HEADER
+    + """[Unit]
+Description=Start and wait for the Jev purge
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+TimeoutStartSec=900
+ExecStart=/usr/bin/systemctl --user --machine=pgtest@ start --wait jev-purge-run.service
+ExecStartPost=/usr/local/libexec/backup-success purge jev 259200
+Restart=on-failure
+RestartSec=300
+"""
+)
+PURGE_TIMER = (
+    HEADER
+    + """[Unit]
+Description=Clear the text of old Jev records daily
+
+[Timer]
+OnCalendar=*-*-* 04:20:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+"""
+)
+
+
+def test_purge_files_whole(tmp_path: Path) -> None:
+    assert render(tmp_path, "jev-purge-run.service.j2", jev=True) == PURGE_RUN
+    assert render(tmp_path, "jev-purge.service.j2", jev=True) == PURGE_SERVICE
+    assert render(tmp_path, "jev-purge.timer.j2", jev=True) == PURGE_TIMER
+
+
+def purge_task(name: str) -> dict:
+    source = (ANSIBLE / "roles/engineserv/tasks/jev-purge.yml").read_text()
+    tasks = named_tasks(yaml.safe_load(source) or [])
+    assert name in tasks, f"jev-purge.yml has no task named {name}"
+    task = dict(tasks[name])
+    # The tests can't change user, so tasks run as the account running them.
+    for key in ("become", "become_user", "environment"):
+        task.pop(key, None)
+    return task
+
+
+UNWRITTEN = {"changed": False}
+SHOW_OWED = {"ansible.builtin.debug": {"msg": "owed={{ engineserv_jev_purge_owed }}"}}
+
+
+def owed_variables(record: dict, written: list[str]) -> dict:
+    return {
+        "engineserv_jev_purge_record": record,
+        "engineserv_jev_purge_written": {"stdout_lines": written},
+        "engineserv_jev_purge_run_write": UNWRITTEN,
+        "engineserv_jev_purge_service_write": UNWRITTEN,
+        "engineserv_jev_purge_timer_write": UNWRITTEN,
+    }
+
+
+@pytest.mark.parametrize(
+    ("record", "written", "changes", "check", "owed"),
+    [
+        ({"rc": 1, "stdout": ""}, ["100", "100", "100"], {}, False, True),
+        ({"rc": 0, "stdout": "200"}, ["100", "201", "100"], {}, False, True),
+        ({"rc": 0, "stdout": "200"}, ["200", "100", "100"], {}, False, False),
+        # Compared as numbers: as texts, 999 would be newer than 1000.
+        ({"rc": 0, "stdout": "1000"}, ["999", "100", "100"], {}, False, False),
+        ({"rc": 0, "stdout": "999"}, ["1000", "100", "100"], {}, False, True),
+        ({"rc": 0, "stdout": "200"}, ["100", "100", "100"], {}, True, False),
+        # A dry run counts a file it would write as newer.
+        (
+            {"rc": 0, "stdout": "200"},
+            ["100"],
+            {"run_write": {"changed": True}},
+            True,
+            True,
+        ),
+        (
+            {"rc": 0, "stdout": "200"},
+            ["100"],
+            {"run_write": {"skipped": True, "changed": False}},
+            True,
+            True,
+        ),
+        (
+            {"rc": 0, "stdout": "200"},
+            ["100"],
+            {"service_write": {"changed": True}},
+            True,
+            True,
+        ),
+        (
+            {"rc": 0, "stdout": "200"},
+            ["100"],
+            {"timer_write": {"changed": True}},
+            True,
+            True,
+        ),
+    ],
+)
+def test_purge_is_owed(
+    tmp_path: Path,
+    record: dict,
+    written: list[str],
+    changes: dict,
+    check: bool,
+    owed: bool,
+) -> None:
+    task = purge_task("Record whether the purge is owed")
+    variables = owed_variables(record, written)
+    for name, value in changes.items():
+        variables[f"engineserv_jev_purge_{name}"] = value
+    result = run_role_tasks(tmp_path, [task, SHOW_OWED], variables, check=check)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f'"msg": "owed={owed}"' in result.stdout
+
+
+@pytest.mark.parametrize(
+    ("name", "write", "state", "reloads"),
+    [
+        ("account", True, ["no"], True),
+        ("account", False, ["yes"], True),
+        ("account", False, ["no"], False),
+        ("system", True, ["no", "", "no"], True),
+        ("system", False, ["no", "", "yes"], True),
+        ("system", False, ["yes", "", "no"], True),
+        ("system", False, ["no", "", "no"], False),
+    ],
+)
+def test_purge_reloads_what_changed(
+    tmp_path: Path, name: str, write: bool, state: list[str], reloads: bool
+) -> None:
+    account = name == "account"
+    task = purge_task(
+        "Reload the account's systemd for the purge"
+        if account
+        else "Reload systemd for the purge"
+    )
+    del task["ansible.builtin.systemd_service"]
+    task["ansible.builtin.debug"] = {"msg": "reloaded"}
+    result = run_role_tasks(
+        tmp_path,
+        [task],
+        {
+            "engineserv_jev_purge_account": ["x", "1000"],
+            "engineserv_jev_purge_run_write": {"changed": write and account},
+            "engineserv_jev_purge_service_write": {"changed": write and not account},
+            "engineserv_jev_purge_timer_write": UNWRITTEN,
+            "engineserv_jev_purge_run_reload": {"stdout_lines": state},
+            "engineserv_jev_purge_system_reload": {"stdout_lines": state},
+        },
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert ('"msg": "reloaded"' in result.stdout) == reloads
+
+
+def stand_in_show(tmp_path: Path, active: str, outcome: str, started: str) -> Path:
+    stand_in = tmp_path / "bin" / "systemctl"
+    stand_in.parent.mkdir()
+    stand_in.write_text(
+        f"#!/bin/sh\necho ActiveState={active}\necho Result={outcome}\n"
+        f"echo ExecMainStartTimestampMonotonic={started}\n"
+    )
+    stand_in.chmod(0o755)
+    return stand_in.parent
+
+
+@pytest.mark.parametrize(
+    ("active", "outcome", "started", "succeeded"),
+    [
+        ("inactive", "success", "200", True),
+        ("inactive", "success", "100", False),
+        ("inactive", "success", "0", False),
+        ("activating", "success", "200", False),
+        ("inactive", "exit-code", "200", False),
+    ],
+)
+def test_purge_waits_for_this_start_to_succeed(
+    tmp_path: Path, active: str, outcome: str, started: str, succeeded: bool
+) -> None:
+    result = run_role_tasks(
+        tmp_path,
+        [purge_task("Require this purge to succeed")],
+        {
+            "engineserv_jev_purge_owed": True,
+            "engineserv_jev_purge_seconds": 2,
+            "engineserv_jev_purge_before": {"stdout": "100"},
+        },
+        stand_in_show(tmp_path, active, outcome, started),
+    )
+    message = (
+        "engineserv: the purge did not succeed; see journalctl -u jev-purge.service"
+    )
+    assert result.returncode == (0 if succeeded else 2), result.stdout + result.stderr
+    assert (message in result.stdout) == (not succeeded)

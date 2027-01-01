@@ -958,6 +958,7 @@ Describe 'Tailscale Serve publishing' {
     It 'T3 refuses a port that holds something else and sets nothing: <Name>' -TestCases @(
         @{ Name = 'a foreign mount beside ours'; Change = { param($h) $h['/other'] = @{ Proxy = 'http://127.0.0.1:3000' } } },
         @{ Name = 'one of our paths with another target'; Change = { param($h) $h['/bulk/v1/models'] = @{ Proxy = 'http://127.0.0.1:8410/v1/embeddings' } } },
+        @{ Name = 'one of our targets in other letters'; Change = { param($h) $h['/bulk/v1/models'] = @{ Proxy = 'http://127.0.0.1:8410/V1/Models' } } },
         @{ Name = 'a path that serves a folder'; Change = { param($h) $h['/bulk/v1/models'] = @{ Path = 'C:\share' } } },
         @{ Name = 'a path in other letters'; Change = { param($h) $value = $h['/bulk/v1/models']; $h.Remove('/bulk/v1/models'); $h['/Bulk/v1/models'] = $value } }
     ) {
@@ -968,6 +969,42 @@ Describe 'Tailscale Serve publishing' {
         $f.State.ServeResponses.Enqueue($status)
         { Invoke-Install $f } | Should -Throw '*Port 443 is already served by Tailscale Serve for something else*'
         @(Get-ServeChanges $f).Count | Should -Be 0
+    }
+
+    It 'T3 leaves a funnelled port that is only partly ours: <Name>' -TestCases @(
+        @{ Name = 'only the root'; Mounts = @('/') },
+        @{ Name = 'one path missing'; Mounts = @('/', '/bulk/v1/models') }
+    ) {
+        param($Name, $Mounts)
+        $funnelled = { $status = New-PathStatus $Mounts; $status.Config.AllowFunnel = @{ 'wsopticon1.tail4cf2f3.ts.net:443' = $true }; $status }
+        Assert-InitialInstall $f; Set-Paths $f
+        $f.State.ServeResponses.Enqueue((& $funnelled))
+        { Invoke-Install $f } | Should -Throw '*Port 443 is already served by Tailscale Serve for something else*'
+        Set-Paths $f $false; $f.State.ServeResponses.Enqueue((& $funnelled))
+        Invoke-Install $f
+        $f.State.ServeResponses.Enqueue((& $funnelled))
+        Invoke-Install $f -Uninstall
+        $f.State.Events | Should -Contain 'remove:wms-llama-swap'
+        @(Get-ServeChanges $f).Count | Should -Be 0
+    }
+
+    It 'T3 treats a listener without any handler as something else' {
+        Set-Paths $f
+        $f.State.ServeResponses.Enqueue((New-PathStatus @()))
+        { Invoke-Install $f } | Should -Throw '*Port 443 is already served by Tailscale Serve for something else*'
+        Set-Paths $f $false; $f.State.ServeResponses.Enqueue((New-PathStatus @()))
+        Invoke-Install $f
+        @(Get-ServeChanges $f).Count | Should -Be 0
+    }
+
+    It 'T6 reports a port that still holds a mount after it was turned off' {
+        Assert-InitialInstall $f; Set-Paths $f $false
+        $f.State.ServeResponses.Enqueue((New-PathStatus)); $f.State.ServeResponses.Enqueue((New-PathStatus @('/')))
+        { Invoke-Install $f } | Should -Throw '*Tailscale Serve may still publish port 443.*'
+        $f.State.ServeResponses.Enqueue((New-PathStatus)); $f.State.ServeResponses.Enqueue((New-PathStatus @('/bulk/v1/models')))
+        $output = @(Invoke-Install $f -Uninstall)
+        ($output -join ' ') | Should -Match 'Warning: Tailscale Serve may still publish port 443'
+        @($f.State.Events | Where-Object { $_ -eq 'serve:off:443' }).Count | Should -Be 2
     }
 
     It 'T4 changes nothing when all three are ours' {

@@ -51,7 +51,7 @@ The Python services need the same NVIDIA setting as llama.cpp, for the same reas
 
 ## Publishing on the tailnet
 
-`config.psd1` has `Publish = @{ Enabled = $true; HttpsPort = 443 }`. The installer keeps llama-swap bound to localhost and uses node-level Tailscale Serve to make it available at `https://wsopticon1.tail4cf2f3.ts.net`. Publishing was switched on only after the grant in `tailscale/policy.hujson` that restricts port 443 on the workstation to the intended devices had been applied and confirmed live. If that grant is ever removed or widened, turn publishing off first.
+`config.psd1` has `Publish = @{ Enabled = $true; HttpsPort = 443; Paths = @{ '/bulk/v1/models' = '/v1/models'; '/bulk/v1/embeddings' = '/upstream/embed-bulk/v1/embeddings' } }`. The installer keeps llama-swap bound to localhost and uses node-level Tailscale Serve to make it available at `https://wsopticon1.tail4cf2f3.ts.net`. Publishing was switched on only after the grant in `tailscale/policy.hujson` that restricts port 443 on the workstation to the intended devices had been applied and confirmed live. If that grant is ever removed or widened, turn publishing off first.
 
 The same address has a second base, `https://wsopticon1.tail4cf2f3.ts.net/bulk`, for Lumen's index passes. It takes its two paths from `Publish.Paths`: `/bulk/v1/models` is llama-swap's own model list, which needs no model, and `/bulk/v1/embeddings` goes to `embed-bulk` on the card. Both fill the same index that searches through the main address read, because each list holds a model named `embed`.
 

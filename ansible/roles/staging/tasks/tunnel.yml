@@ -106,6 +106,23 @@
       retries: 30
       delay: 2
   rescue:
+    # A refused connection (-1) can be the moment between cloudflared exiting and systemd starting it
+    # again, so ask until something answers and judge that answer.
+    - name: Tunnel | Ask again when the last try was refused
+      ansible.builtin.uri:
+        url: http://127.0.0.1:20241/ready
+        status_code: [200, 503]
+      register: staging_tunnel_again
+      until: staging_tunnel_again.status != -1
+      retries: 15
+      delay: 2
+      # The next task reports the answer, with the role's own message.
+      ignore_errors: true
+      when: staging_tunnel_ready.status == -1
     - name: Tunnel | Report a failed connection
+      vars:
+        # A skipped task registers no status.
+        staging_tunnel_status: "{{ staging_tunnel_again.status | default(staging_tunnel_ready.status) }}"
       ansible.builtin.fail:
-        msg: "cloudflared did not connect to Cloudflare: http://127.0.0.1:20241/ready answered {{ staging_tunnel_ready.status }} instead of 200 for 60 seconds"
+        msg: "cloudflared did not connect to Cloudflare: http://127.0.0.1:20241/ready answered {{ staging_tunnel_status }} instead of 200 for 60 seconds"
+      when: staging_tunnel_status | int != 200

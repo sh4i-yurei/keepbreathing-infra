@@ -1,0 +1,10 @@
+---
+- name: Verify Jev server alone
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Verify Jev's server
+      ansible.builtin.import_role:
+        name: engineserv
+        tasks_from: jev-server-verify

@@ -13,3 +13,5 @@ engineserv_drop_retired_databases: false
 # Makes the jev database, its four logins and their access rules. It then also needs
 # engineserv_jev_verifiers, which has no default.
 engineserv_jev_enabled: false
+engineserv_jev_image: ghcr.io/sh4i-yurei/jev-decision-layer@sha256:02e253b2c28607251e1406a3069622d0aa7ebafd36867ce5c1aff206c648a6d9
+engineserv_jev_health_seconds: 180

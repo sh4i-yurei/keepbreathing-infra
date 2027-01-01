@@ -1,0 +1,119 @@
+---
+- name: Verify Jev's server
+  when: engineserv_jev_enabled and not ansible_check_mode
+  block:
+    - name: Read Jev's workload account for verification
+      ansible.builtin.getent:
+        database: passwd
+
+    # The restart is only queued, so until its job ends the old server can still answer.
+    - name: Wait for Jev's restart to finish
+      ansible.builtin.command:
+        argv: [systemctl, --user, show, jev.service, -p, Job, --value]
+      become: true
+      become_user: "{{ engineserv_container_user }}"
+      environment:
+        XDG_RUNTIME_DIR: "/run/user/{{ ansible_facts.getent_passwd[engineserv_container_user][1] }}"
+      register: engineserv_jev_job
+      changed_when: false
+      failed_when: false
+      retries: "{{ engineserv_jev_health_seconds | int }}"
+      delay: 1
+      until: engineserv_jev_job.stdout == ''
+
+    - name: Wait for Jev's health
+      ansible.builtin.uri:
+        url: http://127.0.0.1:8470/healthz
+        method: GET
+        status_code: 200
+        timeout: 2
+      register: engineserv_jev_health
+      changed_when: false
+      failed_when: false
+      retries: "{{ ((engineserv_jev_health_seconds | int + 2) // 3) | int }}"
+      delay: 3
+      until: >-
+        engineserv_jev_health.status | default(0) == 200 and
+        engineserv_jev_health.json.status | default('') == 'ok'
+
+    - name: Require Jev to become healthy
+      ansible.builtin.fail:
+        msg: >-
+          engineserv: the Jev server did not become healthy;
+          see journalctl _UID={{ ansible_facts.getent_passwd[engineserv_container_user][1] }} for jev.service
+      when: >-
+        engineserv_jev_health.status | default(0) != 200 or
+        engineserv_jev_health.json.status | default('') != 'ok'
+
+    - name: Read Jev's running image
+      ansible.builtin.command:
+        argv: [podman, inspect, jev]
+      become: true
+      become_user: "{{ engineserv_container_user }}"
+      environment:
+        XDG_RUNTIME_DIR: "/run/user/{{ ansible_facts.getent_passwd[engineserv_container_user][1] }}"
+      register: engineserv_jev_verify_container
+      changed_when: false
+
+    - name: Read Jev's pinned image
+      ansible.builtin.command:
+        argv: [podman, image, inspect, "{{ engineserv_jev_image }}"]
+      become: true
+      become_user: "{{ engineserv_container_user }}"
+      environment:
+        XDG_RUNTIME_DIR: "/run/user/{{ ansible_facts.getent_passwd[engineserv_container_user][1] }}"
+      register: engineserv_jev_verify_image
+      changed_when: false
+      failed_when: false
+
+    - name: Require Jev's pinned image to be running
+      ansible.builtin.fail:
+        msg: "engineserv: the Jev server runs another image than the pinned one"
+      when: >-
+        engineserv_jev_verify_image.rc != 0 or
+        (engineserv_jev_verify_container.stdout | from_json)[0].Image !=
+        (engineserv_jev_verify_image.stdout | from_json)[0].Id
+
+    - name: Check Jev's writable temporary folder
+      ansible.builtin.command:
+        argv: [podman, exec, jev, /bin/sh, -c, 'file=$(mktemp /tmp/jev.XXXXXXXX) && rm -f "$file"']
+      become: true
+      become_user: "{{ engineserv_container_user }}"
+      environment:
+        XDG_RUNTIME_DIR: "/run/user/{{ ansible_facts.getent_passwd[engineserv_container_user][1] }}"
+      register: engineserv_jev_tmp_check
+      changed_when: false
+      failed_when: false
+
+    - name: Require Jev's writable temporary folder
+      ansible.builtin.fail:
+        msg: "engineserv: the Jev server cannot write to /tmp, so every request would fail its scan"
+      when: engineserv_jev_tmp_check.rc != 0
+
+    - name: Check Jev's schema against its image
+      ansible.builtin.command:
+        argv: [podman, exec, jev, jev, check-schema]
+      become: true
+      become_user: "{{ engineserv_container_user }}"
+      environment:
+        XDG_RUNTIME_DIR: "/run/user/{{ ansible_facts.getent_passwd[engineserv_container_user][1] }}"
+      register: engineserv_jev_schema_check
+      changed_when: false
+      failed_when: false
+
+    - name: Require Jev's schema to match its image
+      ansible.builtin.fail:
+        msg: "engineserv: the Jev database's schema is not the image's"
+      when: engineserv_jev_schema_check.rc != 0
+
+    - name: Read Jev's listening TCP sockets
+      ansible.builtin.command: ss -ltnpH
+      register: engineserv_jev_listeners
+      changed_when: false
+      become: true
+
+    - name: Reject Jev listeners outside loopback
+      ansible.builtin.fail:
+        msg: "engineserv: port 8470 is open on {{ item.split(' ')[0].rsplit(':', 1)[0] }}"
+      loop: "{{ engineserv_jev_listeners.stdout | ss_listeners(8470) }}"
+      when: not item.startswith('127.0.0.1:8470 ')

@@ -4,6 +4,13 @@
     msg: "engineserv: engineserv_jev_enabled is not true or false"
   when: engineserv_jev_enabled is not boolean
 
+- name: Require Jev's image to be pinned by digest
+  ansible.builtin.fail:
+    msg: "engineserv: engineserv_jev_image is not pinned by digest"
+  when:
+    - engineserv_jev_enabled
+    - engineserv_jev_image is not match('^[^@]+@sha256:[0-9a-fA-F]{64}\\Z')
+
 # Nothing below reads the verifiers while the switch is off, so such a run needs no Jev item in the
 # password vault. A loop is templated before its condition, so the loops name the logins themselves.
 - name: Require exactly the three Jev verifiers

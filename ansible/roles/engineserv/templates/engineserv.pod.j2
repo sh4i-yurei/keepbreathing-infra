@@ -4,6 +4,9 @@ Description=EngineServ's PostgreSQL pod
 
 [Pod]
 PodName=engineserv
+{% if engineserv_jev_enabled %}
+PublishPort=127.0.0.1:8470:8470
+{% endif %}
 UserNS=keep-id:uid=999,gid=999
 Network=pasta:--host-lo-to-ns-lo
 

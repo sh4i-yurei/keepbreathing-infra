@@ -1,0 +1,45 @@
+---
+- name: Configure EngineServ and Jev
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    tailnet_domain: tail4cf2f3.ts.net
+  environment:
+    PATH: "{{ lookup('ansible.builtin.env', 'FAKE_TAILSCALE_BIN') }}:{{ lookup('ansible.builtin.env', 'PATH') }}"
+    FAKE_TAILSCALE_STATUS: "{{ lookup('ansible.builtin.env', 'FAKE_TAILSCALE_STATUS') }}"
+    FAKE_TAILSCALE_CALLS: "{{ lookup('ansible.builtin.env', 'FAKE_TAILSCALE_CALLS') }}"
+    FAKE_TAILSCALE_STATIC: "{{ lookup('ansible.builtin.env', 'FAKE_TAILSCALE_STATIC') }}"
+  tasks:
+    - name: Check the retired names
+      ansible.builtin.import_role:
+        name: engineserv
+        tasks_from: inputs
+    - name: Check the Jev inputs
+      ansible.builtin.import_role:
+        name: engineserv
+        tasks_from: jev-inputs
+    - name: Configure PostgreSQL's pod and database
+      ansible.builtin.import_role:
+        name: engineserv
+        tasks_from: postgres
+    - name: Configure Jev's database
+      ansible.builtin.import_role:
+        name: engineserv
+        tasks_from: jev-database
+    - name: Verify PostgreSQL's pod and database
+      ansible.builtin.import_role:
+        name: engineserv
+        tasks_from: postgres-verify
+    - name: Verify Jev's database
+      ansible.builtin.import_role:
+        name: engineserv
+        tasks_from: jev-database-verify
+    - name: Configure Jev's server
+      ansible.builtin.import_role:
+        name: engineserv
+        tasks_from: jev-server
+    - name: Verify Jev's server
+      ansible.builtin.import_role:
+        name: engineserv
+        tasks_from: jev-server-verify

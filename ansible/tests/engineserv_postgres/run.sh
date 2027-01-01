@@ -516,6 +516,10 @@ expect_would "$work/jev-check-before.log" 'Would restart engineserv-pod.service'
 database_exists jev && fail 'the dry run made jev'
 for name in "${jev_names[@]}"; do if login_exists "$name"; then fail "the dry run made $name"; fi; done
 printf 'PASS 37 dry run before the switch-on\n'
+play jev-role "$work/jev-server-check-before.log" pgtest --check -e "@$jev_on" || fail 'Jev dry run before switch-on failed'
+expect_would "$work/jev-server-check-before.log" 'Would restart engineserv-pod.service' "${jev_changes[@]}" 'Would start jev.service'
+[[ $(pod_started) == "$active_before" && ! -e /home/pgtest/.config/containers/systemd/jev.container ]] || fail 'Jev dry run changed the pod or server file'
+printf 'PASS 50 Jev dry run before the pod has its port\n'
 
 # D12 and D2: a stand-in for podman writes down its arguments and then calls the real one.
 real_podman=$(command -v podman)
@@ -706,20 +710,28 @@ jev_image=ghcr.io/sh4i-yurei/jev-decision-layer@sha256:02e253b2c28607251e1406a30
 subuid=$(awk -F: '$1 == "pgtest" {print $2; exit}' /etc/subuid)
 [[ -n $subuid ]] || fail 'pgtest has no subuid range'
 install -d -m 0755 /run/openbao-files /run/openbao-files/jev /run/openbao-files/jev-migrate
-python3 - "$pass_dir/jev.pgpass" <<'PY'
-import pathlib, sys
+python3 - "$pass_dir/jev.pgpass" "$pass_dir/jev-new.pgpass" "$jev_secrets" <<'PY'
+import pathlib, secrets, sys
 source = pathlib.Path(sys.argv[1]).read_text().splitlines()
+new = pathlib.Path(sys.argv[2]).read_text().splitlines()
 for name, login in [('jev', 'jev_runtime'), ('jev-migrate', 'jev_migrate')]:
-    line = next(row for row in source if f':{login}:' in row)
+    lines = new if login == 'jev_runtime' else source
+    line = next(row for row in lines if f':{login}:' in row)
     target = pathlib.Path('/run/openbao-files') / name / 'pgpass'
     target.write_text(line.replace('5432:*:', '5432:jev:') + '\n')
-pathlib.Path('/run/openbao-files/jev/typesafe-api-key').write_text('made-up\n')
+key = f'made-up-{secrets.token_hex(24)}'
+pathlib.Path('/run/openbao-files/jev/typesafe-api-key').write_text(f'{key}\n')
+with open(sys.argv[3], 'a') as secret_list:
+    secret_list.write(f'{key}\n')
 PY
 chown "$((subuid + 10000))" /run/openbao-files/jev/* /run/openbao-files/jev-migrate/*
 chmod 0400 /run/openbao-files/jev/* /run/openbao-files/jev-migrate/*
 wait_jev() { local i; for ((i=0; i<90; i++)); do curl -fsS --max-time 2 http://127.0.0.1:8470/healthz >"$work/jev-health.json" 2>/dev/null && return 0; sleep 2; done; return 1; }
 jev_unit_start() { as_user systemctl --user show -p ActiveEnterTimestamp --value jev.service; }
 jev_label() { as_user podman inspect -f '{{index .Config.Labels "engineserv.jev.config"}}' jev; }
+# How often systemd has reported this unit of the account's as started.
+starts() { as_user journalctl --user -u "$1" --no-pager | grep -c "Started $1" || true; }
+stopped_at() { as_user systemctl --user show -p InactiveEnterTimestampMonotonic --value "$1"; }
 
 # D1: a real run migrates before the server, preserves PostgreSQL, and applies the container limits.
 play jev-role "$work/jev-server-check-fresh.log" pgcheck --check -e "@$jev_new" || fail 'fresh Jev server dry run failed'
@@ -745,22 +757,22 @@ expect_would "$work/jev-server-check-fresh.log" \
   'Would write /home/pgcheck/.config/containers/systemd/jev.container' \
   'Would start jev.service'
 if id pgcheck >/dev/null 2>&1 || [[ -e /home/pgcheck ]]; then fail 'fresh Jev dry run changed account'; fi
-printf 'PASS 50 Jev fresh dry run predicts the server\n'
+printf 'PASS 51 Jev fresh dry run predicts the server\n'
 play jev-role "$work/jev-server-first.log" pgtest -e "@$jev_new" || fail 'first Jev server run failed'
 wait_jev || fail 'Jev did not answer healthz'
 [[ $(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["status"])' "$work/jev-health.json") == ok ]] || fail 'Jev health status differs'
 [[ $(sql 'SELECT count(*) FROM schema_migrations;' -d jev) == 3 ]] || fail 'Jev migrations differ'
 [[ $(sql 'SELECT id FROM forward_row;') == 34 ]] || fail 'PostgreSQL row changed'
-jev_inspect=$(as_user podman inspect -f '{{.HostConfig.ReadonlyRootfs}}|{{.HostConfig.Init}}|{{.HostConfig.CapDrop}}|{{.HostConfig.SecurityOpt}}' jev)
-[[ $jev_inspect == *'true|true|'* && $jev_inspect == *'ALL'* && $jev_inspect == *'no-new-privileges'* ]] || fail 'Jev container limits differ'
-printf 'PASS 50 Jev server starts after three migrations\n'
+jev_inspect=$(as_user podman inspect -f '{{.HostConfig.ReadonlyRootfs}}|{{.HostConfig.Init}}|{{.EffectiveCaps}}|{{.BoundingCaps}}|{{.HostConfig.SecurityOpt}}' jev)
+[[ $jev_inspect == 'true|true|[]|[]|'*'no-new-privileges'* ]] || fail 'Jev container limits differ'
+printf 'PASS 52 Jev server starts after three migrations\n'
 
 # D2: the second run changes neither unit nor pod.
 pod_before=$(pod_started); jev_before=$(jev_unit_start)
 play jev-role "$work/jev-server-second.log" pgtest -e "@$jev_new" || fail 'second Jev server run failed'
 expect_recap "$work/jev-server-second.log" 'changed=0.*failed=0' 'second Jev server run changed'
 [[ $(pod_started) == "$pod_before" && $(jev_unit_start) == "$jev_before" ]] || fail 'second run restarted a unit'
-printf 'PASS 51 Jev server second run is idempotent\n'
+printf 'PASS 53 Jev server second run is idempotent\n'
 
 # D3: missing files during the run are supplied after a delay; Ansible waits for health.
 as_user systemctl --user stop jev.service
@@ -771,7 +783,7 @@ held_pid=$!
 play jev-role "$work/jev-server-delayed.log" pgtest -e "@$jev_new" || fail 'Jev did not recover when secrets arrived'
 wait "$held_pid"; held_pid=
 wait_jev || fail 'Jev did not become healthy after secrets arrived'
-printf 'PASS 52 Jev waits for late secret files\n'
+printf 'PASS 54 Jev waits for late secret files\n'
 
 # D4: a failed migration holds the service down; its restart policy recovers without Ansible.
 as_user systemctl --user stop jev.service
@@ -786,7 +798,7 @@ cp "$work/jev-migrate-right" /run/openbao-files/jev-migrate/pgpass
 chown "$((subuid + 10000))" /run/openbao-files/jev-migrate/pgpass
 chmod 0400 /run/openbao-files/jev-migrate/pgpass
 wait_jev || fail 'Jev did not recover after migration password repair'
-printf 'PASS 53 Jev recovers after failed migration\n'
+printf 'PASS 55 Jev recovers after failed migration\n'
 
 # D5 and D8: a hand edit and an old running label each trigger one server restart, never PostgreSQL.
 jev_file=/home/pgtest/.config/containers/systemd/jev.container
@@ -796,7 +808,14 @@ pod_before=$(pod_started); jev_before=$(jev_unit_start)
 play jev-role "$work/jev-server-edit.log" pgtest -e "@$jev_new" || fail 'Jev file edit was not repaired'
 cmp -s "$jev_file" "$work/jev-right.container" || fail 'Jev Quadlet was not restored'
 [[ $(jev_unit_start) != "$jev_before" && $(pod_started) == "$pod_before" ]] || fail 'Jev edit restarted the wrong unit'
-printf 'PASS 54 edited Jev file is restored with one service restart\n'
+sed -i 's/JEV_PORT=8470/JEV_PORT=8471/' "$jev_file"
+as_user systemctl --user daemon-reload
+as_user systemctl --user restart jev.service
+jev_before=$(jev_unit_start)
+play jev-role "$work/jev-server-edit-running.log" pgtest -e "@$jev_new" || fail 'a Jev edit the server ran with was not repaired'
+cmp -s "$jev_file" "$work/jev-right.container" || fail 'Jev Quadlet was not restored after the server ran it'
+[[ $(jev_unit_start) != "$jev_before" && $(pod_started) == "$pod_before" ]] || fail 'the running Jev edit restarted the wrong unit'
+printf 'PASS 56 edited Jev file is restored with one service restart\n'
 for reload in yes no; do
   sed -i 's/JEV_HOST=jev.tail4cf2f3.ts.net/JEV_HOST=old.invalid/; s/^Label=engineserv.jev.config=.*/Label=engineserv.jev.config=old/' "$jev_file"
   as_user systemctl --user daemon-reload
@@ -804,11 +823,12 @@ for reload in yes no; do
   cp "$work/jev-right.container" "$jev_file"
   if [[ $reload == yes ]]; then as_user systemctl --user daemon-reload; fi
   old=$(jev_unit_start)
+  written=$(stat -c %y "$jev_file")
   play jev-role "$work/jev-server-old-$reload.log" pgtest -e "@$jev_new" || fail 'old Jev label was not repaired'
   [[ $(jev_unit_start) != "$old" && $(jev_label) != old ]] || fail 'old Jev container was not replaced'
-  cmp -s "$jev_file" "$work/jev-right.container" || fail 'correct Jev file was changed'
+  [[ $(stat -c %y "$jev_file") == "$written" ]] || fail 'the correct Jev file was written again'
 done
-printf 'PASS 55 old Jev settings are replaced after a broken-off run\n'
+printf 'PASS 57 old Jev settings are replaced after a broken-off run\n'
 
 # D6: a stopped server is started without a pod restart.
 pod_before=$(pod_started)
@@ -816,15 +836,16 @@ as_user systemctl --user stop jev.service
 play jev-role "$work/jev-server-stopped.log" pgtest -e "@$jev_new" || fail 'stopped Jev was not started'
 [[ $(pod_started) == "$pod_before" ]] || fail 'starting Jev restarted PostgreSQL'
 wait_jev || fail 'stopped Jev did not become healthy'
-printf 'PASS 56 stopped Jev is started\n'
+printf 'PASS 58 stopped Jev is started\n'
 
 # D7: a PostgreSQL configuration edit restarts the pod; Jev follows it once.
 printf '# driver edit\n' | as_user tee -a /home/pgtest/.config/engineserv/pg_hba.conf >/dev/null
-pod_before=$(pod_started); jev_before=$(jev_unit_start)
+pod_starts=$(starts engineserv-pod.service); jev_starts=$(starts jev.service)
 play jev-role "$work/jev-server-pod-restart.log" pgtest -e "@$jev_new" || fail 'pod restart with Jev failed'
-[[ $(pod_started) != "$pod_before" && $(jev_unit_start) != "$jev_before" ]] || fail 'pod and Jev did not restart together'
 wait_jev || fail 'Jev did not recover from pod restart'
-printf 'PASS 57 pod restart brings Jev back once\n'
+(( $(starts engineserv-pod.service) == pod_starts + 1 )) || fail 'the pod did not restart exactly once'
+(( $(starts jev.service) == jev_starts + 1 )) || fail 'Jev did not start exactly once'
+printf 'PASS 59 pod restart brings Jev back once\n'
 
 # D9: each verification check names its own failure.
 as_user systemctl --user stop jev.service
@@ -852,16 +873,17 @@ python3 -m http.server 8470 --bind 127.0.0.2 >"$work/jev-extra-listener.log" 2>&
 if play jev-server-verify "$work/jev-verify-listener.log" pgtest -e "@$jev_new"; then fail 'verify accepted another listener'; fi
 expect_failure "$work/jev-verify-listener.log" 'engineserv: port 8470 is open on 127.0.0.2'
 undo_listener; listener_pid=
-printf 'PASS 58 Jev verify names wrong states\n'
+printf 'PASS 60 Jev verify names wrong states\n'
 
 # D10: unit ordering stops Jev before PostgreSQL and starts it with the pod.
 as_user systemctl --user stop engineserv-pod.service
 as_user journalctl --user -u engineserv-postgres.service --no-pager -n 30 >"$work/jev-postgres-shutdown.log"
 grep -Fq 'database system is shut down' "$work/jev-postgres-shutdown.log" || fail 'PostgreSQL shutdown was not clean'
 ! as_user podman container exists jev-migrate || fail 'migration container remained after stop'
+(( $(stopped_at jev.service) > 0 && $(stopped_at jev.service) <= $(stopped_at engineserv-postgres.service) )) || fail 'Jev did not end before PostgreSQL'
 as_user systemctl --user start --no-block engineserv-pod.service
 wait_jev || fail 'Jev did not start with the pod'
-printf 'PASS 59 Jev stops before PostgreSQL and starts with the pod\n'
+printf 'PASS 61 Jev stops before PostgreSQL and starts with the pod\n'
 
 # D11 and D12: a dry run on a finished setup predicts no change; switch-off remains inert.
 play jev-role "$work/jev-server-check-finished.log" pgtest --check -e "@$jev_new" || fail 'finished Jev dry run failed'
@@ -870,21 +892,30 @@ expect_recap "$work/jev-server-check-finished.log" 'changed=0.*failed=0' 'finish
 as_user systemctl --user stop jev.service
 mv "$jev_file" "$work/jev-missing.container"
 play jev-role "$work/jev-server-check-missing.log" pgtest --check -e "@$jev_new" || fail 'missing Jev dry run failed'
-expect_would "$work/jev-server-check-missing.log" \
-  'Would write /home/pgtest/.config/containers/systemd/jev.container' 'Would start jev.service'
+expect_would "$work/jev-server-check-missing.log" 'Would start jev.service'
+[[ ! -e $jev_file ]] || fail 'the dry run wrote the Jev file'
 mv "$work/jev-missing.container" "$jev_file"
 as_user systemctl --user daemon-reload
 as_user systemctl --user start --no-block jev.service
 wait_jev || fail 'Jev did not restart after dry run'
-printf 'PASS 60 Jev finished dry run changes nothing\n'
+sed -i 's/JEV_PORT=8470/JEV_PORT=8471/' "$jev_file"
+edited=$(sha256sum "$jev_file"); jev_before=$(jev_unit_start)
+play jev-role "$work/jev-server-check-edited.log" pgtest --check -e "@$jev_new" || fail 'edited Jev dry run failed'
+expect_would "$work/jev-server-check-edited.log" 'Would restart jev.service'
+[[ $(sha256sum "$jev_file") == "$edited" && $(jev_unit_start) == "$jev_before" ]] || fail 'the dry run touched the edited Jev'
+cp "$work/jev-right.container" "$jev_file"
+as_user systemctl --user daemon-reload
+printf 'PASS 62 Jev finished dry run changes nothing\n'
 
 # D13: neither secret may reach logs or process inspection.
 as_user podman inspect jev >"$work/jev-inspect.json"
 as_user podman inspect engineserv-postgres >"$work/jev-postgres-inspect.json"
 ps auxww >"$work/jev-processes.txt"
-as_user journalctl --user -u jev.service --no-pager >"$work/jev-journal.txt"
-for log in "${play_logs[@]}" "$work/jev-inspect.json" "$work/jev-postgres-inspect.json" "$work/jev-processes.txt" "$work/jev-journal.txt"; do
+{ cat /proc/[0-9]*/environ 2>/dev/null || true; } | tr '\0' '\n' >"$work/jev-environments.txt"
+[[ -s $work/jev-environments.txt ]] || fail 'no process environment was read'
+journalctl --no-pager >"$work/jev-journal.txt" || fail 'reading the journal failed'
+for log in "${play_logs[@]}" "$work/jev-inspect.json" "$work/jev-postgres-inspect.json" "$work/jev-processes.txt" "$work/jev-environments.txt" "$work/jev-journal.txt"; do
   if grep -Fq -f "$jev_secrets" "$log"; then fail "a Jev secret is in $log"; fi
 done
-printf 'PASS 61 Jev secrets absent from logs and process state\n'
+printf 'PASS 63 Jev secrets absent from logs and process state\n'
 printf 'engineserv-postgres driver: all cases passed\n'

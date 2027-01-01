@@ -44,7 +44,9 @@ def render(
         "-e",
         "engineserv_container_user=pgtest",
         "-e",
-        json.dumps({"engineserv_jev_enabled": jev}),
+        json.dumps(
+            {"engineserv_jev_enabled": jev, "tailnet_domain": "tail4cf2f3.ts.net"}
+        ),
     ]
     if image is not None:
         arguments.extend(["-e", json.dumps({"engineserv_jev_image": image})])

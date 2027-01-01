@@ -3,6 +3,8 @@
   hosts: localhost
   connection: local
   gather_facts: false
+  vars:
+    tailnet_domain: tail4cf2f3.ts.net
   environment:
     PATH: "{{ lookup('ansible.builtin.env', 'FAKE_TAILSCALE_BIN') }}:{{ lookup('ansible.builtin.env', 'PATH') }}"
     FAKE_TAILSCALE_STATUS: "{{ lookup('ansible.builtin.env', 'FAKE_TAILSCALE_STATUS') }}"

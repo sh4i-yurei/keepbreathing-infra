@@ -1,0 +1,160 @@
+---
+- name: Configure Jev's server
+  when: engineserv_jev_enabled
+  block:
+    - name: Read Jev's workload account
+      ansible.builtin.getent:
+        database: passwd
+
+    - name: Record Jev's workload account
+      ansible.builtin.set_fact:
+        engineserv_jev_account: "{{ ansible_facts.getent_passwd[engineserv_container_user] | default(none) }}"
+
+    - name: Predict Jev on an account that does not exist yet
+      when: ansible_check_mode and engineserv_jev_account is none
+      block:
+        - name: Predict Jev's image on a fresh account
+          ansible.builtin.debug:
+            msg: "Would download {{ engineserv_jev_image }} into {{ engineserv_container_user }}'s storage"
+          changed_when: true
+
+        - name: Predict Jev's Quadlet on a fresh account
+          ansible.builtin.debug:
+            msg: "Would write /home/{{ engineserv_container_user }}/.config/containers/systemd/jev.container"
+          changed_when: true
+
+        - name: Predict Jev's service on a fresh account
+          ansible.builtin.debug:
+            msg: Would start jev.service
+          changed_when: true
+
+    - name: Configure Jev for the workload account
+      when: engineserv_jev_account is not none
+      block:
+        - name: Download Jev's pinned image into EngineServ's workload account
+          containers.podman.podman_image:
+            name: "{{ engineserv_jev_image }}"
+          become: true
+          become_user: "{{ engineserv_container_user }}"
+          environment:
+            XDG_RUNTIME_DIR: "/run/user/{{ engineserv_jev_account[1] }}"
+
+        - name: Read whether Jev's Quadlet folder exists
+          ansible.builtin.stat:
+            path: "/home/{{ engineserv_container_user }}/.config/containers/systemd"
+          register: engineserv_jev_quadlet_directory
+          check_mode: false
+
+        - name: Write Jev's Quadlet
+          ansible.builtin.template:
+            src: jev.container.j2
+            dest: "/home/{{ engineserv_container_user }}/.config/containers/systemd/jev.container"
+            owner: "{{ engineserv_container_user }}"
+            group: "{{ engineserv_container_user }}"
+            mode: '0644'
+          become: true
+          register: engineserv_jev_file_write
+          when: not ansible_check_mode or engineserv_jev_quadlet_directory.stat.isdir | default(false)
+
+        - name: Predict Jev's Quadlet when its folder is missing
+          ansible.builtin.debug:
+            msg: "Would write /home/{{ engineserv_container_user }}/.config/containers/systemd/jev.container"
+          changed_when: true
+          when: ansible_check_mode and not (engineserv_jev_quadlet_directory.stat.isdir | default(false))
+
+        - name: Read Jev's service state and generator state
+          ansible.builtin.command:
+            argv: [systemctl, --user, show, jev.service, -p, ActiveState, -p, NeedDaemonReload]
+          become: true
+          become_user: "{{ engineserv_container_user }}"
+          environment:
+            XDG_RUNTIME_DIR: "/run/user/{{ engineserv_jev_account[1] }}"
+          register: engineserv_jev_unit_status
+          check_mode: false
+          changed_when: false
+          failed_when: false
+
+        - name: Record Jev's service state
+          ansible.builtin.set_fact:
+            engineserv_jev_active_state: >-
+              {{ engineserv_jev_unit_status.stdout_lines | select('match', '^ActiveState=')
+                 | first | default('ActiveState=inactive') | regex_replace('^ActiveState=', '') }}
+            engineserv_jev_needs_reload: "{{ 'NeedDaemonReload=yes' in engineserv_jev_unit_status.stdout_lines }}"
+
+        - name: Read Jev's Quadlet file
+          ansible.builtin.stat:
+            path: "/home/{{ engineserv_container_user }}/.config/containers/systemd/jev.container"
+          register: engineserv_jev_file_stat
+          check_mode: false
+
+        - name: Read Jev's file label
+          ansible.builtin.slurp:
+            src: "/home/{{ engineserv_container_user }}/.config/containers/systemd/jev.container"
+          register: engineserv_jev_file_contents
+          when: engineserv_jev_file_stat.stat.exists
+
+        - name: Record Jev's file label
+          ansible.builtin.set_fact:
+            engineserv_jev_expected_label: >-
+              {{ (engineserv_jev_file_contents.content | b64decode).splitlines()
+                 | select('match', '^Label=engineserv\\.jev\\.config=') | first
+                 | default('') | regex_replace('^Label=engineserv\\.jev\\.config=', '') }}
+          when: engineserv_jev_file_stat.stat.exists
+
+        - name: Read Jev's running container
+          ansible.builtin.command:
+            argv: [podman, inspect, jev]
+          become: true
+          become_user: "{{ engineserv_container_user }}"
+          environment:
+            XDG_RUNTIME_DIR: "/run/user/{{ engineserv_jev_account[1] }}"
+          register: engineserv_jev_container_read
+          check_mode: false
+          changed_when: false
+          failed_when: false
+
+        - name: Record Jev's running label
+          ansible.builtin.set_fact:
+            engineserv_jev_running_label: >-
+              {{ ((engineserv_jev_container_read.stdout | from_json)[0].Config.Labels
+                   | default({}, true)).get('engineserv.jev.config', '')
+                 if engineserv_jev_container_read.rc == 0 else '' }}
+
+        - name: Reload Jev's Quadlet generator
+          ansible.builtin.systemd_service:
+            scope: user
+            daemon_reload: true
+          become: true
+          become_user: "{{ engineserv_container_user }}"
+          environment:
+            XDG_RUNTIME_DIR: "/run/user/{{ engineserv_jev_account[1] }}"
+          when: not ansible_check_mode and (engineserv_jev_file_write.changed or engineserv_jev_needs_reload)
+
+        - name: Predict Jev's service start
+          ansible.builtin.debug:
+            msg: Would start jev.service
+          changed_when: true
+          when: >-
+            ansible_check_mode and engineserv_jev_active_state in ['inactive', 'failed']
+
+        - name: Predict Jev's service restart
+          ansible.builtin.debug:
+            msg: Would restart jev.service
+          changed_when: true
+          when: >-
+            ansible_check_mode and engineserv_jev_active_state not in ['inactive', 'failed'] and
+            (engineserv_jev_file_write.changed or
+             (engineserv_jev_active_state == 'active' and engineserv_jev_running_label != engineserv_jev_expected_label | default('')))
+
+        - name: Start or restart Jev's service
+          ansible.builtin.command:
+            argv: [systemctl, --user, restart, --no-block, jev.service]
+          become: true
+          become_user: "{{ engineserv_container_user }}"
+          environment:
+            XDG_RUNTIME_DIR: "/run/user/{{ engineserv_jev_account[1] }}"
+          changed_when: true
+          when: >-
+            not ansible_check_mode and
+            (engineserv_jev_file_write.changed or engineserv_jev_active_state in ['inactive', 'failed'] or
+             (engineserv_jev_active_state == 'active' and engineserv_jev_running_label != engineserv_jev_expected_label | default('')))

@@ -4,4 +4,7 @@
   connection: local
   gather_facts: false
   tasks:
-    - ansible.builtin.import_role: {name: engineserv, tasks_from: jev-server-verify}
+    - name: Verify Jev's server
+      ansible.builtin.import_role:
+        name: engineserv
+        tasks_from: jev-server-verify

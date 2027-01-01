@@ -52,6 +52,15 @@ argument_specs:
         description: >-
           Makes the jev database and its logins. engineserv_jev_verifiers is not named here, because
           Ansible would then evaluate it on every run; jev-inputs.yml checks it.
+      engineserv_jev_image:
+        type: str
+        required: false
+        description: The Jev server image pinned by SHA-256 digest.
+      engineserv_jev_health_seconds:
+        type: int
+        required: false
+        default: 180
+        description: Seconds to wait for the Jev server's health endpoint.
   account:
     short_description: Create the account EngineServ's containers run under
     options:

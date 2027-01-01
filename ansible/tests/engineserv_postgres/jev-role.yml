@@ -11,11 +11,35 @@
     FAKE_TAILSCALE_CALLS: "{{ lookup('ansible.builtin.env', 'FAKE_TAILSCALE_CALLS') }}"
     FAKE_TAILSCALE_STATIC: "{{ lookup('ansible.builtin.env', 'FAKE_TAILSCALE_STATIC') }}"
   tasks:
-    - ansible.builtin.import_role: {name: engineserv, tasks_from: inputs}
-    - ansible.builtin.import_role: {name: engineserv, tasks_from: jev-inputs}
-    - ansible.builtin.import_role: {name: engineserv, tasks_from: postgres}
-    - ansible.builtin.import_role: {name: engineserv, tasks_from: jev-database}
-    - ansible.builtin.import_role: {name: engineserv, tasks_from: postgres-verify}
-    - ansible.builtin.import_role: {name: engineserv, tasks_from: jev-database-verify}
-    - ansible.builtin.import_role: {name: engineserv, tasks_from: jev-server}
-    - ansible.builtin.import_role: {name: engineserv, tasks_from: jev-server-verify}
+    - name: Check the retired names
+      ansible.builtin.import_role:
+        name: engineserv
+        tasks_from: inputs
+    - name: Check the Jev inputs
+      ansible.builtin.import_role:
+        name: engineserv
+        tasks_from: jev-inputs
+    - name: Configure PostgreSQL's pod and database
+      ansible.builtin.import_role:
+        name: engineserv
+        tasks_from: postgres
+    - name: Configure Jev's database
+      ansible.builtin.import_role:
+        name: engineserv
+        tasks_from: jev-database
+    - name: Verify PostgreSQL's pod and database
+      ansible.builtin.import_role:
+        name: engineserv
+        tasks_from: postgres-verify
+    - name: Verify Jev's database
+      ansible.builtin.import_role:
+        name: engineserv
+        tasks_from: jev-database-verify
+    - name: Configure Jev's server
+      ansible.builtin.import_role:
+        name: engineserv
+        tasks_from: jev-server
+    - name: Verify Jev's server
+      ansible.builtin.import_role:
+        name: engineserv
+        tasks_from: jev-server-verify

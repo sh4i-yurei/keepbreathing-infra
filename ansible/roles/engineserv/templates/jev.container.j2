@@ -1,0 +1,34 @@
+{% set body -%}
+# Managed by Ansible (roles/engineserv). Edits here are overwritten.
+[Unit]
+Description=Jev server
+After=engineserv-postgres.service
+Wants=engineserv-postgres.service
+StartLimitIntervalSec=0
+
+[Container]
+ContainerName=jev
+Image={{ engineserv_jev_image }}
+Pod=engineserv.pod
+LogDriver=journald
+RunInit=true
+ReadOnly=true
+Tmpfs=/tmp
+DropCapability=all
+NoNewPrivileges=true
+Volume=/run/openbao-files/jev:/secrets:ro
+Environment=PGHOST=127.0.0.1 PGDATABASE=jev PGUSER=jev_runtime PGPASSFILE=/secrets/pgpass
+Environment=TYPESAFE_API_KEY_FILE=/secrets/typesafe-api-key JEV_HOST=jev.{{ tailnet_domain }} JEV_PORT=8470
+StopTimeout=30
+
+[Service]
+ExecStartPre=/usr/bin/podman run --rm --replace --name jev-migrate --pod engineserv --init --read-only --tmpfs /tmp --cap-drop all --security-opt no-new-privileges --env PGHOST=127.0.0.1 --env PGDATABASE=jev --env PGPASSFILE=/secrets/pgpass --env PGUSER=jev_migrate --env "PGOPTIONS=-c lock_timeout=10s -c statement_timeout=5min" --volume /run/openbao-files/jev-migrate:/secrets:ro {{ engineserv_jev_image }} migrate
+ExecStopPost=-/usr/bin/podman rm -f --ignore jev-migrate
+Restart=always
+RestartSec=10
+TimeoutStartSec=360
+
+[Install]
+WantedBy=default.target
+{% endset -%}
+{{ body | replace('StopTimeout=30\n', 'StopTimeout=30\nLabel=engineserv.jev.config=' ~ (body | hash('sha256')) ~ '\n') }}

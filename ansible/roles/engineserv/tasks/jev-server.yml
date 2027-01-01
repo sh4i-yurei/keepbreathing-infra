@@ -97,8 +97,8 @@
           ansible.builtin.set_fact:
             engineserv_jev_expected_label: >-
               {{ (engineserv_jev_file_contents.content | b64decode).splitlines()
-                 | select('match', '^Label=engineserv\\.jev\\.config=') | first
-                 | default('') | regex_replace('^Label=engineserv\\.jev\\.config=', '') }}
+                 | select('match', '^Label=engineserv\.jev\.config=') | first
+                 | default('') | regex_replace('^Label=engineserv\.jev\.config=', '') }}
           when: engineserv_jev_file_stat.stat.exists
 
         - name: Read Jev's running container

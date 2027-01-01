@@ -1,11 +1,14 @@
 """Render the PostgreSQL and pod Quadlet templates through Ansible."""
 
+import base64
 import json
 import hashlib
 import os
 from pathlib import Path
 import subprocess
 import tempfile
+
+import yaml
 
 
 ANSIBLE = Path(__file__).resolve().parents[1]
@@ -230,3 +233,70 @@ WantedBy=default.target
         tmp_path, "jev.container.j2", jev=True, image=other_image
     ) == other_body.replace("StopTimeout=30\n", "StopTimeout=30\n" + other_label)
     assert other_label != label
+
+
+def named_tasks(tasks: list[dict]) -> dict[str, dict]:
+    found = {}
+    for task in tasks:
+        found[task.get("name", "")] = task
+        found.update(named_tasks(task.get("block", [])))
+    return found
+
+
+def run_label_task(
+    tmp_path: Path, contents: str
+) -> subprocess.CompletedProcess[str]:
+    """Run the role's own label task, as written, on the given Quadlet text."""
+    tasks = named_tasks(
+        yaml.safe_load(
+            (ANSIBLE / "roles/engineserv/tasks/jev-server.yml").read_text()
+        )
+    )
+    shown = {
+        "name": "Show the label",
+        "ansible.builtin.debug": {"msg": "label={{ engineserv_jev_expected_label }}"},
+    }
+    play = {
+        "hosts": "localhost",
+        "connection": "local",
+        "gather_facts": False,
+        "vars": {
+            "engineserv_jev_file_stat": {"stat": {"exists": True}},
+            "engineserv_jev_file_contents": {
+                "content": base64.b64encode(contents.encode()).decode()
+            },
+        },
+        "tasks": [
+            tasks["Record Jev's file label"],
+            shown,
+        ],
+    }
+    playbook = tmp_path / "label.yml"
+    playbook.write_text(yaml.safe_dump([play]))
+    env = {key: os.environ[key] for key in ("PATH", "HOME")}
+    env.update(
+        ANSIBLE_CONFIG=str(ANSIBLE / "ansible.cfg"),
+        ANSIBLE_NOCOLOR="1",
+        ANSIBLE_LOCAL_TEMP=tempfile.gettempdir(),
+        ANSIBLE_REMOTE_TEMP=tempfile.gettempdir(),
+    )
+    return subprocess.run(
+        ["ansible-playbook", "-i", "localhost,", str(playbook)],
+        cwd=ANSIBLE,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+
+
+def test_jev_label_is_read_from_the_rendered_file(tmp_path: Path) -> None:
+    rendered = render(tmp_path, "jev.container.j2", jev=True)
+    unlabelled = "".join(
+        line
+        for line in rendered.splitlines(keepends=True)
+        if not line.startswith("Label=")
+    )
+    result = run_label_task(tmp_path, rendered)
+    assert result.returncode == 0, result.stdout + result.stderr
+    label = hashlib.sha256(unlabelled.encode()).hexdigest()
+    assert f'"msg": "label={label}"' in result.stdout

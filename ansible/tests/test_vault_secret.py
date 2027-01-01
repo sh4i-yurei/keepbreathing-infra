@@ -7,6 +7,7 @@ import re
 import shlex
 import subprocess
 import sys
+import time
 import traceback
 import types
 
@@ -42,10 +43,16 @@ import os
 from pathlib import Path
 import re
 import sys
+import time
 
 with Path(os.environ['FAKE_BW_LOG']).open('a') as log:
     log.write(json.dumps({'argv': sys.argv[1:], 'session': os.environ.get('BW_SESSION'),
                           'nointeraction': os.environ.get('BW_NOINTERACTION')}) + '\\n')
+if os.environ.get('FAKE_BW_HANG'):
+    Path(os.environ['FAKE_BW_PID']).write_text(str(os.getpid()))
+    print('HOSTILE-STDOUT', flush=True)
+    time.sleep(20)
+    sys.exit(0)
 failure = os.environ.get('FAKE_BW_FAILURE')
 if failure:
     if failure == 'hostile':
@@ -108,7 +115,7 @@ else:
     return {"runtime": runtime, "log": log, "item": item}
 
 
-def call(item=ITEM, **options):
+def load_plugin():
     package = "ansible.lookup_plugins"
     if package not in sys.modules:
         namespace = types.ModuleType(package)
@@ -130,7 +137,113 @@ def call(item=ITEM, **options):
         "vault_secret", loader=loader, templar=Templar(loader=loader)
     )
     assert plugin is not None
+    return plugin
+
+
+def call(item=ITEM, **options):
+    plugin = load_plugin()
     return plugin.run([item], variables={}, **options)[0]
+
+
+def assert_fake_gone(pid_file):
+    pid = int(pid_file.read_text())
+    with pytest.raises(ProcessLookupError):
+        os.kill(pid, 0)
+
+
+def test_hanging_cli_is_killed_and_traceback_is_redacted(vault, monkeypatch, tmp_path):
+    session_file(vault)
+    pid_file = tmp_path / "bw.pid"
+    monkeypatch.setenv("FAKE_BW_HANG", "1")
+    monkeypatch.setenv("FAKE_BW_PID", str(pid_file))
+    plugin = load_plugin()
+    monkeypatch.setattr(
+        sys.modules[type(plugin).__module__], "BW_TIMEOUT_SECONDS", 2, raising=False
+    )
+
+    start = time.monotonic()
+    with pytest.raises(AnsibleLookupError) as error:
+        plugin.run([ITEM], variables={})
+    elapsed = time.monotonic() - start
+
+    assert elapsed < 10
+    assert str(error.value) == (
+        f"Vault lookup failed for item {ITEM!r} using runtime session file; run vu."
+    )
+    shown = "".join(traceback.format_exception(error.value))
+    assert all(
+        value not in shown
+        for value in ("HOSTILE-STDOUT", "key-file-1", "TimeoutExpired")
+    )
+    assert error.value.__context__ is None
+    assert_fake_gone(pid_file)
+    assert len(calls(vault)) == 1
+
+
+def test_hanging_cli_fails_in_verbose_play(vault, monkeypatch, tmp_path):
+    session_file(vault)
+    pid_file = tmp_path / "bw.pid"
+    monkeypatch.setenv("FAKE_BW_HANG", "1")
+    monkeypatch.setenv("FAKE_BW_PID", str(pid_file))
+    plugin_dir = tmp_path / "lookup_plugins"
+    plugin_dir.mkdir()
+    real_plugin = ANSIBLE / "lookup_plugins" / "vault_secret.py"
+    (plugin_dir / "vault_secret.py").write_text(
+        "import importlib.util\n"
+        "import sys\n"
+        f"spec = importlib.util.spec_from_file_location('vault_secret_real', {str(real_plugin)!r})\n"
+        "module = importlib.util.module_from_spec(spec)\n"
+        "sys.modules[spec.name] = module\n"
+        "spec.loader.exec_module(module)\n"
+        "module.BW_TIMEOUT_SECONDS = 2\n"
+        "LookupModule = module.LookupModule\n"
+    )
+    play = tmp_path / "play.yml"
+    play.write_text(
+        "- hosts: localhost\n"
+        "  gather_facts: false\n"
+        "  tasks:\n"
+        "    - ansible.builtin.debug:\n"
+        f"        msg: \"{{{{ lookup('vault_secret', {ITEM!r}) }}}}\"\n"
+    )
+    environment = {
+        key: os.environ[key]
+        for key in (
+            "PATH",
+            "HOME",
+            "XDG_RUNTIME_DIR",
+            "FAKE_BW_LOG",
+            "FAKE_BW_ITEMS",
+            "FAKE_BW_HANG",
+            "FAKE_BW_PID",
+        )
+    }
+    environment.update(
+        ANSIBLE_CONFIG=str(ANSIBLE / "ansible.cfg"),
+        ANSIBLE_LOOKUP_PLUGINS=str(plugin_dir),
+        ANSIBLE_NOCOLOR="1",
+    )
+    start = time.monotonic()
+    result = subprocess.run(
+        [
+            "ansible-playbook",
+            "-i",
+            "localhost ansible_connection=local,",
+            str(play),
+            "-vvv",
+        ],
+        cwd=ANSIBLE,
+        env=environment,
+        capture_output=True,
+        text=True,
+    )
+    elapsed = time.monotonic() - start
+    shown = result.stdout + result.stderr
+    assert elapsed < 15
+    assert result.returncode != 0
+    assert "using runtime session file; run vu." in shown
+    assert "HOSTILE-STDOUT" not in shown and "key-file-1" not in shown
+    assert_fake_gone(pid_file)
 
 
 def calls(vault):
@@ -374,6 +487,7 @@ def test_cli_refusals_are_redacted(vault, monkeypatch, failure):
             {"name": "hash", "value": "first-secret", "type": 1},
             {"name": "hash", "value": "second-secret", "type": 1},
         ],
+        [{"name": "token", "value": "token-1", "type": 1}],
     ],
 )
 def test_missing_or_duplicate_field(vault, monkeypatch, fields):
@@ -385,7 +499,7 @@ def test_missing_or_duplicate_field(vault, monkeypatch, fields):
     assert ITEM in str(error.value) and "hash" in str(error.value)
     assert all(
         value not in str(error.value)
-        for value in ["pw-hub-1", "first-secret", "second-secret"]
+        for value in ["pw-hub-1", "first-secret", "second-secret", "token-1"]
     )
 
 
@@ -439,6 +553,7 @@ def test_missing_login_username(vault, monkeypatch):
         ITEM in str(error.value)
         and "pw-hub-1" not in str(error.value)
         and HASH not in str(error.value)
+        and "token-1" not in str(error.value)
     )
 
 

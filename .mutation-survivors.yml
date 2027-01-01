@@ -100,13 +100,13 @@
   reason: "subprocess text=None returns bytes; json.loads accepts UTF-8 bytes and produces the same item and public error for this JSON CLI output."
 - mutant: ansible.lookup_plugins.vault_secret.xǁLookupModuleǁrun__mutmut_100
   reason: "subprocess check=None and check=False both leave nonzero exits in CompletedProcess for the same public error."
-- mutant: ansible.lookup_plugins.vault_secret.xǁLookupModuleǁrun__mutmut_105
-  reason: "Omitting subprocess text returns bytes; json.loads accepts UTF-8 bytes and produces the same item and public error for this JSON CLI output."
 - mutant: ansible.lookup_plugins.vault_secret.xǁLookupModuleǁrun__mutmut_106
+  reason: "Omitting subprocess text returns bytes; json.loads accepts UTF-8 bytes and produces the same item and public error for this JSON CLI output."
+- mutant: ansible.lookup_plugins.vault_secret.xǁLookupModuleǁrun__mutmut_107
   reason: "Omitting subprocess check uses its default false value, so nonzero exits produce the same public error."
-- mutant: ansible.lookup_plugins.vault_secret.xǁLookupModuleǁrun__mutmut_115
+- mutant: ansible.lookup_plugins.vault_secret.xǁLookupModuleǁrun__mutmut_117
   reason: "subprocess text=False returns bytes; json.loads accepts UTF-8 bytes and produces the same item and public error for this JSON CLI output."
-- mutant: ansible.lookup_plugins.vault_secret.xǁLookupModuleǁrun__mutmut_118
+- mutant: ansible.lookup_plugins.vault_secret.xǁLookupModuleǁrun__mutmut_120
   reason: "Both None and an empty string are rejected by the following list type check, producing the same public error."
 - mutant: ansible.roles.diagnosis_client.files.diagnosis-proxy.x_open_tunnel__mutmut_14
   reason: "Only the text before the first CRLF is kept; splitting the head at every CRLF instead of the first leaves that first element unchanged."

@@ -17,6 +17,8 @@ from ansible.plugins.lookup import LookupBase
 # Bitwarden's item type for an SSH key, and the key text each ssh_key value reads.
 SSH_KEY_TYPE = 5
 SSH_KEY_PARTS = {"private": "privateKey", "public": "publicKey"}
+# A bw that gets no answer would otherwise hold the whole Ansible run.
+BW_TIMEOUT_SECONDS = 120
 
 
 def _message(name, field, source):
@@ -82,8 +84,9 @@ class LookupModule(LookupBase):
                     stderr=subprocess.DEVNULL,
                     text=True,
                     check=False,
+                    timeout=BW_TIMEOUT_SECONDS,
                 )
-            except OSError:
+            except (OSError, subprocess.TimeoutExpired):
                 result = None
 
             found = None

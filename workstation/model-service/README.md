@@ -1,6 +1,8 @@
 # Workstation model service
 
-`install.ps1` installs llama-swap as the `wms-llama-swap` WinSW service. It serves the `embed`, `rerank`, and `gen` roles and the `gliner` and `minicheck` Python services only on `127.0.0.1:8410`. The pinned downloads, model hashes, and role settings are in `config.psd1`.
+`install.ps1` installs llama-swap as the `wms-llama-swap` WinSW service. It serves the `embed`, `embed-bulk`, `rerank`, and `gen` llama.cpp roles and the `gliner` and `minicheck` Python services only on `127.0.0.1:8410`. The pinned downloads, model hashes, and role settings are in `config.psd1`.
+
+The `processor` group keeps `embed` loaded on the processor. The `card` group contains `embed-bulk`, `rerank`, `gen`, `gliner` and `minicheck`; they take turns on the card. A request for another model waits until the running answer ends. A card model that does not fit alongside other programs returns an error to its caller instead of running slowly on the processor. The card roles unload after 30 idle minutes; `embed` stays loaded.
 
 Run from an elevated PowerShell 7 session on the workstation:
 
@@ -8,7 +10,7 @@ Run from an elevated PowerShell 7 session on the workstation:
 ./install.ps1
 ```
 
-The installer verifies every pinned file before changing the live service. It leaves a mismatching cached file in place for inspection and deletes a mismatching fresh download. A complete second run reports `No changes required.` The manifest under the destination records the last llama.cpp build that served an embedding request. A pin change stages and validates the new build, then swaps folders while the service is stopped. If the new build fails to serve, the installer restores the recorded build and reports the failure.
+The installer verifies every pinned file before changing the live service. It leaves a mismatching cached file in place for inspection and deletes a mismatching fresh download. A complete second run reports `No changes required.` The manifest under the destination records the last llama.cpp build that served an embedding request. A pin change stages and validates the new build, then swaps folders while the service is stopped. After a llama.cpp or live configuration change, the installer asks every model and both Python services to answer. If a check fails, the installer restores the recorded configuration and build and reports the failure.
 
 After a failed pin change, the manifest remains `partial`; the next run retries the requested pin change. A failed first install has no recorded served build, so its unverified folders are discarded after stopping the service and the new build is staged and checked again.
 
@@ -16,7 +18,7 @@ The default program destination is `C:\ProgramData\keepbreathing\model-service`;
 
 ## Python services
 
-Two Python services run behind the same llama-swap as the llama.cpp roles. `gliner` finds named entities in a text, and `minicheck` checks whether a document supports a claim. llama-swap starts each one on its first request and stops it after ten idle minutes, as it does the other roles. Callers reach them through llama-swap's `/upstream/<name>/` prefix, which passes the request on with the prefix removed.
+Two Python services run behind the same llama-swap as the llama.cpp roles. `gliner` finds named entities in a text, and `minicheck` checks whether a document supports a claim. llama-swap starts each one on its first request and stops it after 30 idle minutes, as it does the other card roles. Callers reach them through llama-swap's `/upstream/<name>/` prefix, which passes the request on with the prefix removed.
 
 GLiNER takes a text, 1 to 25 distinct labels, and an optional threshold between 0 and 1 that defaults to 0.5:
 

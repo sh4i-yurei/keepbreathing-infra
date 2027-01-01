@@ -34,7 +34,8 @@ function New-ModelFixture {
         $null = $model.Remove('Content')
         $model.Ttl = 600
         $model.ConcurrencyLimit = 10
-        $model.Group = 'on-demand'
+        $model.Device = if ($model.Name -like '*Embedding*') { 'processor' } else { 'card' }
+        $model.Check = if ($model.Name -like '*Embedding*') { 'embedding' } elseif ($model.Name -like '*reranker*') { 'rerank' } else { 'chat' }
     }
     $pyRoot = Join-Path $CaseRoot 'py'
     $hfRoot = Join-Path $CaseRoot 'hf'
@@ -59,10 +60,10 @@ function New-ModelFixture {
                 (New-HfFile $dataStore 'lytang/MiniCheck-Flan-T5-Large' 'c3f6482d13e7cc81748e853723befc286f29d949' 'config.json'))
             Sources = @((New-SourceFile $dataStore '__init__.py'), (New-SourceFile $dataStore 'inference.py'), (New-SourceFile $dataStore 'utils.py')); Nltk = $nltk }
     }
-    $config = @{ Downloads = $downloads; Models = $modelData; Groups = @{ 'on-demand' = @{ Swap = $false; Exclusive = $false; Persistent = $false; Members = @('embed', 'rerank', 'gen', 'gliner', 'minicheck') } }; Services = $services; HealthCheckTimeout = 300; ListenPort = 8410; StartPort = 5800 }
+    $config = @{ Downloads = $downloads; Models = $modelData; Groups = @{ card = @{ Swap = $true; Exclusive = $false; Persistent = $false; Members = @('rerank', 'gen', 'gliner', 'minicheck') }; processor = @{ Swap = $false; Exclusive = $false; Persistent = $true; Members = @('embed') } }; Services = $services; HealthCheckTimeout = 300; ListenPort = 8410; StartPort = 5800 }
     $configPath = Join-Path $CaseRoot 'config.psd1'
     Write-FixtureConfig $configPath $config
-    $state = @{ Events = [Collections.Generic.List[string]]::new(); ManifestPath = (Join-Path $destination 'install-manifest.json'); LlamaRoot = (Join-Path $destination 'bin/llama.cpp'); FoldersAtEmbed = @(); Service = 'Absent'; FailEmbed = $false; BadVector = $false; FailValidate = $false; FailVersion = $false; FailRestoreVersion = $false; RenameFailures = @{}; EmbedCalls = 0; EmbedResponses = [Collections.Generic.Queue[object]]::new(); Downloaded = @(); DownloadPaths = @(); ServeResponses = [Collections.Generic.Queue[object]]::new(); Destination = $destination; DataStore = $dataStore; DataDownloaded = @(); WrongContent = @{}; FailPip = $false; FailPyVersion = $false; FailPrecheck = $false; ServiceCheckFailures = @{}; PrecheckArgs = @{}; RulesByPath = @{}; PreviousAtStop = [Collections.Generic.List[string]]::new(); ServiceCheckCalls = [Collections.Generic.List[string]]::new(); XmlAtStart = [Collections.Generic.List[string]]::new() }
+    $state = @{ Events = [Collections.Generic.List[string]]::new(); ManifestPath = (Join-Path $destination 'install-manifest.json'); LlamaRoot = (Join-Path $destination 'bin/llama.cpp'); FoldersAtEmbed = @(); Service = 'Absent'; FailEmbed = $false; BadVector = $false; FailValidate = $false; FailVersion = $false; FailRestoreVersion = $false; RenameFailures = @{}; EmbedCalls = 0; EmbedResponses = [Collections.Generic.Queue[object]]::new(); RoleResponses = @{}; RoleCalls = [Collections.Generic.List[object]]::new(); Downloaded = @(); DownloadPaths = @(); ServeResponses = [Collections.Generic.Queue[object]]::new(); Destination = $destination; DataStore = $dataStore; DataDownloaded = @(); WrongContent = @{}; FailPip = $false; FailPyVersion = $false; FailPrecheck = $false; ServiceCheckFailures = @{}; PrecheckArgs = @{}; RulesByPath = @{}; PreviousAtStop = [Collections.Generic.List[string]]::new(); ServiceCheckCalls = [Collections.Generic.List[string]]::new(); XmlAtStart = [Collections.Generic.List[string]]::new() }
     $global:state = $state
     $actions = @{
         DestinationRoot = $destination; ModelRoot = $models; CacheRoot = $cache; ConfigPath = $configPath
@@ -91,6 +92,7 @@ function New-ModelFixture {
         ProcessQueryAction = { param($path) @() }
         VersionAction = { param($path) $state.Events.Add("version:$path"); if ($state.FailVersion) { throw 'version failed' }; $content = [IO.File]::ReadAllText($path); if ($state.FailRestoreVersion -and $path -like '*current*' -and $content -eq 'llama-b12451') { throw 'restored version failed' }; $build = if ($content -match 'b(\d+)') { $Matches[1] } else { '12451' }; @{ ExitCode = 0; StandardError = "version: 1.0.0-dev (build $build, commit test)" } }
         EmbedCheckAction = { param($uri, $timeout) $state.Events.Add('embed'); $state.FoldersAtEmbed = @(Get-ChildItem $state.LlamaRoot -Directory -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Name); $state.EmbedCalls++; if ($state.EmbedResponses.Count) { return $state.EmbedResponses.Dequeue() }; if ($state.FailEmbed) { return @{ StatusCode = 503; Vector = @() } }; if ($state.BadVector) { return @{ StatusCode = 200; Vector = @(1, 2) } }; @{ StatusCode = 200; Vector = @(1..1024) } }
+        RoleCheckAction = { param($uri, $body, $timeout) $request = $body | ConvertFrom-Json -AsHashtable; $state.Events.Add("role:$($request.model)"); $state.RoleCalls.Add(@{ Uri = $uri; Body = $request; Timeout = $timeout }); if ($state.RoleResponses.ContainsKey($request.model)) { return $state.RoleResponses[$request.model] }; $content = if ($uri -like '*/embeddings') { @{ data = @(@{ embedding = @(1..1024) }) } } elseif ($uri -like '*/rerank') { @{ results = @(@{ index = 1; relevance_score = 0.9 }, @{ index = 0; relevance_score = 0.1 }) } } else { @{ choices = @(@{ message = @{ content = 'ready' } }) } }; @{ StatusCode = 200; Content = ($content | ConvertTo-Json -Depth 8 -Compress) } }
         PermissionsAction = { param($path, $rules) $state.Events.Add("permissions:$path"); $state.Rules = $rules; $state.RulesByPath[$path] = $rules }
         RenameAction = { param($from, $to) $key = "$(Split-Path -Leaf $from)>$(Split-Path -Leaf $to)"; $state.Events.Add("rename:$key"); $manifestState = if (Test-Path $state.ManifestPath) { (Get-Content $state.ManifestPath -Raw | ConvertFrom-Json).State } else { 'missing' }; $state.Events.Add("manifest-at-rename:$manifestState"); if (Test-Path -LiteralPath (Join-Path $from '.complete')) { $state.Events.Add("complete-before-rename:$key") }; if ($state.RenameFailures.ContainsKey($key) -and $state.RenameFailures[$key] -gt 0) { $state.RenameFailures[$key]--; throw "rename $key blocked" }; Move-Item -LiteralPath $from -Destination $to }
         SleepAction = { param($seconds) $state.Events.Add("sleep:$seconds") }
@@ -339,11 +341,15 @@ Describe 'model service installer' {
         Invoke-Install $f
         $yaml = Get-Content (Join-Path $f.Destination 'config.yaml') -Raw | ConvertFrom-Yaml
         @($yaml.models.Keys | Sort-Object) | Should -Be @(@($f.Config.Models.Keys) + @($f.Config.Services.Keys) | Sort-Object)
-        @($yaml.groups.Keys) | Should -Be @('on-demand')
-        $yaml.groups['on-demand'].swap | Should -BeFalse
-        $yaml.groups['on-demand'].exclusive | Should -BeFalse
-        $yaml.groups['on-demand'].persistent | Should -BeFalse
-        @($yaml.groups['on-demand'].members | Sort-Object) | Should -Be @(@($f.Config.Models.Keys) + @($f.Config.Services.Keys) | Sort-Object)
+        @($yaml.groups.Keys | Sort-Object) | Should -Be @('card', 'processor')
+        $yaml.groups.card.swap | Should -BeTrue
+        $yaml.groups.card.exclusive | Should -BeFalse
+        $yaml.groups.card.persistent | Should -BeFalse
+        $yaml.groups.processor.swap | Should -BeFalse
+        $yaml.groups.processor.exclusive | Should -BeFalse
+        $yaml.groups.processor.persistent | Should -BeTrue
+        @($yaml.groups.card.members | Sort-Object) | Should -Be @('gen', 'gliner', 'minicheck', 'rerank')
+        @($yaml.groups.processor.members) | Should -Be @('embed')
         $yaml.healthCheckTimeout | Should -Be $f.Config.HealthCheckTimeout
         foreach ($role in @($f.Config.Models.Keys)) {
             $model = $yaml.models[$role]
@@ -352,22 +358,23 @@ Describe 'model service installer' {
             $model.ContainsKey('preload') | Should -BeFalse
             $model.cmd | Should -Match 'bin/llama.cpp/current/llama-server.exe'
             $model.cmd | Should -Match '--host 127.0.0.1 --port \$\{PORT\}'
-            $model.cmd | Should -Match '-np 1 --fit on'
+            if ($f.Config.Models[$role].Device -eq 'card') { $model.cmd | Should -Match '-np 1 -ngl 99 --fit off'; $model.cmd | Should -Not -Match '(--fit on|--device)' }
+            else { $model.cmd | Should -Match '-np 1 --device none -ngl 0'; $model.cmd | Should -Not -Match '(--fit|-ngl 99)' }
             $model.cmd | Should -Match "--ctx-size $($f.Config.Models[$role].Context)"
             $model.cmd | Should -Match ([regex]::Escape((Join-Path $f.Models $f.Config.Models[$role].Name).Replace('\', '/')))
             if ($role -eq 'embed') { $model.cmd | Should -Match '--embedding --pooling last' }
             if ($role -eq 'rerank') { $model.cmd | Should -Match '--rerank' }
             if ($role -eq 'gen') { $model.cmd | Should -Not -Match '(--embedding|--pooling|--rerank)' }
-            $model.cmd | Should -Not -Match '(\\|-ngl|--gpu-layers|--n-gpu-layers|b12451)'
+            $model.cmd | Should -Not -Match '(\\|--gpu-layers|--n-gpu-layers|b12451)'
         }
         $f.Config.Models.embed.Ttl = 300; $f.Config.Models.embed.ConcurrencyLimit = 4
-        $f.Config.Groups['on-demand'].Exclusive = $true
+        $f.Config.Groups.card.Exclusive = $true
         Write-FixtureConfig $f.ConfigPath $f.Config
         Invoke-Install $f
         $changed = Get-Content (Join-Path $f.Destination 'config.yaml') -Raw | ConvertFrom-Yaml
         $changed.models.embed.ttl | Should -Be 300
         $changed.models.embed.concurrencyLimit | Should -Be 4
-        $changed.groups['on-demand'].exclusive | Should -BeTrue
+        $changed.groups.card.exclusive | Should -BeTrue
     }
 
     It 'P5 generates the exact service identity and localhost listener' {
@@ -673,6 +680,206 @@ Describe 'model service installer' {
         Invoke-Install $f
         $f.State.Rules | Should -Be @('SYSTEM:FullControl', 'Administrators:FullControl', 'Users:Read', 'Inheritance:Disabled')
         ($f.State.Events.IndexOf("permissions:$($f.Destination)") -lt @($f.State.Events | Where-Object { $_ -like 'extract:*' } | ForEach-Object { $f.State.Events.IndexOf($_) } | Measure-Object -Minimum).Minimum) | Should -BeTrue
+    }
+}
+
+Describe 'model turns and post-start checks' {
+    BeforeEach { $script:f = New-ModelFixture (Join-Path $TestDrive ([guid]::NewGuid().ToString())) }
+
+    It 'T3 rejects an unknown or missing Device before download or service change' {
+        foreach ($value in @('gpu', $null)) {
+            if ($null -eq $value) { $f.Config.Models.gen.Remove('Device') } else { $f.Config.Models.gen.Device = $value }
+            Write-FixtureConfig $f.ConfigPath $f.Config
+            { Invoke-Install $f } | Should -Throw "Models.gen.Device must be card or processor: $value"
+            @($f.State.Events | Where-Object { $_ -match '^(download|stop|start|permissions|copy):' }).Count | Should -Be 0
+            Test-Path $f.Destination | Should -BeFalse
+        }
+    }
+
+    It 'T4 downloads, pins and writes a fourth configured model' {
+        $content = 'fourth model'
+        $url = 'https://example.invalid/fourth'
+        $f.State.DataStore[$url] = $content
+        $f.Config.Models.fourth = @{ Name = 'fourth.gguf'; Url = $url; Hash = (Get-TextHash $content); Device = 'card'; Check = 'chat'; Context = 2048; Ttl = 1800; ConcurrencyLimit = 10; Flags = '' }
+        $f.Config.Groups.card.Members += 'fourth'
+        Write-FixtureConfig $f.ConfigPath $f.Config
+        Invoke-Install $f
+        $f.State.Events | Should -Contain "download:$url"
+        (Get-FileText (Join-Path $f.Models 'fourth.gguf')) | Should -BeExactly $content
+        (Get-Yaml $f).models.Keys | Should -Contain 'fourth'
+        (Get-Manifest $f).Pins.fourth.Hash | Should -BeExactly $f.Config.Models.fourth.Hash
+        $f.State.Events | Should -Contain 'role:fourth'
+    }
+
+    It 'T5 pins the real embedder and the card layout in the repository configuration' {
+        $real = Import-PowerShellDataFile (Join-Path (Split-Path $PSScriptRoot) 'config.psd1')
+        $real.Models.embed.Name | Should -BeExactly 'Qwen3-Embedding-0.6B-f16.gguf'
+        $real.Models.embed.Hash | Should -BeExactly '421a27e58d165478cc7acb984a688c2aa41404968b0203e7cd743ece44c54340'
+        $real.Models.embed.Size | Should -Be 1197629632
+        $real.Models.embed.Device | Should -BeExactly 'processor'
+        $real.Models.embed.Context | Should -Be 8192
+        $real.Models.embed.Ttl | Should -Be 0
+        $real.Models.embed.Flags | Should -BeExactly '--embedding --pooling last -b 8192 -ub 8192 -t 6'
+        $real.Models.'embed-bulk'.Device | Should -BeExactly 'card'
+        $real.Models.'embed-bulk'.Check | Should -BeExactly 'embedding'
+        $real.Models.'embed-bulk'.Name | Should -BeExactly 'Qwen3-Embedding-0.6B-Q8_0.gguf'
+        $real.Models.'embed-bulk'.Hash | Should -BeExactly '06507c7b42688469c4e7298b0a1e16deff06caf291cf0a5b278c308249c3e439'
+        $real.Models.'embed-bulk'.Context | Should -Be 8192
+        $real.Models.'embed-bulk'.Flags | Should -BeExactly '--embedding --pooling last -b 8192 -ub 8192'
+        @($real.Groups.card.Members | Sort-Object) | Should -Be @('embed-bulk', 'gen', 'gliner', 'minicheck', 'rerank')
+        @($real.Groups.processor.Members) | Should -Be @('embed')
+        $real.Groups.card.Swap | Should -BeTrue
+        $real.Groups.card.Exclusive | Should -BeFalse
+        $real.Groups.processor.Swap | Should -BeFalse
+        $real.Groups.processor.Exclusive | Should -BeFalse
+        $real.Groups.processor.Persistent | Should -BeTrue
+        $real.HealthCheckTimeout | Should -Be 900
+        $real.Models.embed.Check | Should -BeExactly 'embedding'
+        $real.Models.rerank.Check | Should -BeExactly 'rerank'
+        $real.Models.gen.Check | Should -BeExactly 'chat'
+        foreach ($name in @('embed-bulk', 'rerank', 'gen')) { $real.Models[$name].Ttl | Should -Be 1800 }
+        foreach ($name in @('gliner', 'minicheck')) { $real.Services[$name].Ttl | Should -Be 1800 }
+
+        # Write the YAML from the repository's layout, with fixture downloads in place of the real files.
+        foreach ($role in @($real.Models.Keys)) {
+            $model = $real.Models[$role].Clone()
+            $null = $model.Remove('Size')
+            $model.Url = "https://example.invalid/real/$role"
+            $model.Hash = Get-TextHash "real $role"
+            [IO.File]::WriteAllText((Join-Path $f.Models $model.Name), "real $role")
+            $f.Config.Models[$role] = $model
+        }
+        foreach ($name in @($real.Services.Keys)) {
+            foreach ($key in @('Ttl', 'ConcurrencyLimit')) { $f.Config.Services[$name][$key] = $real.Services[$name][$key] }
+        }
+        $f.Config.Groups = $real.Groups
+        $f.Config.HealthCheckTimeout = $real.HealthCheckTimeout
+        Write-FixtureConfig $f.ConfigPath $f.Config
+        Invoke-Install $f
+        $yaml = Get-Yaml $f
+        $yaml.healthCheckTimeout | Should -Be 900
+        @($yaml.groups.Keys | Sort-Object) | Should -Be @('card', 'processor')
+        $yaml.groups.processor.persistent | Should -BeTrue
+        $yaml.groups.processor.swap | Should -BeFalse
+        $yaml.groups.processor.exclusive | Should -BeFalse
+        @($yaml.groups.processor.members) | Should -Be @('embed')
+        $yaml.groups.card.persistent | Should -BeFalse
+        $yaml.groups.card.swap | Should -BeTrue
+        $yaml.groups.card.exclusive | Should -BeFalse
+        @($yaml.groups.card.members | Sort-Object) | Should -Be @('embed-bulk', 'gen', 'gliner', 'minicheck', 'rerank')
+        $yaml.models.embed.ttl | Should -Be 0
+        $yaml.models.embed.cmd | Should -Match 'Qwen3-Embedding-0\.6B-f16\.gguf --ctx-size 8192 '
+        foreach ($name in @('embed-bulk', 'rerank', 'gen', 'gliner', 'minicheck')) { $yaml.models[$name].ttl | Should -Be 1800 }
+    }
+
+    It 'T6requires every model and service in exactly one group before download' {
+        $f.Config.Groups.processor.Members = @()
+        Write-FixtureConfig $f.ConfigPath $f.Config
+        { Invoke-Install $f } | Should -Throw 'embed must be in exactly one group'
+        $f.Config.Groups.processor.Members = @('embed', 'gliner')
+        Write-FixtureConfig $f.ConfigPath $f.Config
+        { Invoke-Install $f } | Should -Throw 'gliner must be in exactly one group'
+        @($f.State.Events | Where-Object { $_ -match '^(download|stop|start|permissions):' }).Count | Should -Be 0
+    }
+
+    It 'T7 checks all models and services once after a config-only change, then T9 skips checks on no change' {
+        Assert-InitialInstall $f
+        $f.Config.Models.gen.Ttl = 1800; Write-FixtureConfig $f.ConfigPath $f.Config
+        $f.State.Events.Clear(); $f.State.RoleCalls.Clear(); $f.State.ServiceCheckCalls.Clear(); $f.State.EmbedCalls = 0
+        Invoke-Install $f
+        $events = @($f.State.Events)
+        $events.IndexOf('start:wms-llama-swap') | Should -BeLessThan $events.IndexOf('embed')
+        $f.State.EmbedCalls | Should -Be 1
+        @($f.State.RoleCalls | ForEach-Object { $_.Body.model }) | Should -Be @('gen', 'rerank')
+        @($f.State.RoleCalls | ForEach-Object { $_.Timeout }) | Should -Be @(330, 330)
+        @($f.State.ServiceCheckCalls) | Should -Be @('gliner:330:False', 'minicheck:330:False')
+        (Get-Manifest $f).State | Should -BeExactly 'complete'
+        $f.State.Events.Clear()
+        @(Invoke-Install $f) | Should -Be @('No changes required.')
+        @($f.State.Events | Where-Object { $_ -match '^(embed|role:|servicecheck:)' }).Count | Should -Be 0
+    }
+
+    It 'T8 restores the old YAML and leaves a partial manifest after a middle role fails' {
+        Assert-InitialInstall $f
+        $old = Get-FileText (Join-Path $f.Destination 'config.yaml')
+        $f.Config.Models.gen.Ttl = 1800; Write-FixtureConfig $f.ConfigPath $f.Config
+        $f.State.RoleResponses.gen = @{ StatusCode = 500; Content = '{}' }
+        $f.State.Events.Clear()
+        { Invoke-Install $f } | Should -Throw 'The gen check failed.'
+        (Get-FileText (Join-Path $f.Destination 'config.yaml')) | Should -BeExactly $old
+        $f.State.Service | Should -BeExactly 'Running'
+        (Get-Manifest $f).State | Should -BeExactly 'partial'
+        @($f.State.Events | Where-Object { $_ -eq 'embed' }).Count | Should -Be 2
+    }
+
+    It 'T8 restores the old YAML when a service check fails' {
+        Assert-InitialInstall $f
+        $old = Get-FileText (Join-Path $f.Destination 'config.yaml')
+        $f.Config.Models.gen.Ttl = 1800; Write-FixtureConfig $f.ConfigPath $f.Config
+        $f.State.ServiceCheckFailures.gliner = 1
+        { Invoke-Install $f } | Should -Throw '*service check gliner failed*'
+        (Get-FileText (Join-Path $f.Destination 'config.yaml')) | Should -BeExactly $old
+        $f.State.Service | Should -BeExactly 'Running'
+        (Get-Manifest $f).State | Should -BeExactly 'partial'
+    }
+
+    It 'T8a judges rerank scores by index, whatever the result order' {
+        # The right document wins although it stands second in the results.
+        $f.State.RoleResponses.rerank = @{ StatusCode = 200; Content = '{"results":[{"index":0,"relevance_score":0.1},{"index":1,"relevance_score":0.9}]}' }
+        Invoke-Install $f
+        $call = @($f.State.RoleCalls | Where-Object { $_.Body.model -eq 'rerank' })[0]
+        $call.Uri | Should -BeLike '*/v1/rerank'
+        $call.Body.query | Should -BeExactly 'Which port does the web server use?'
+        $call.Body.documents | Should -Be @('The cat sleeps on the sofa.', 'The web server listens on port 8080.')
+        foreach ($scores in @('{"results":[{"index":0,"relevance_score":0.5},{"index":1,"relevance_score":0.5}]}', '{"results":[{"index":0,"relevance_score":0.9},{"index":1,"relevance_score":0.1}]}')) {
+            $f.Config.Models.gen.Ttl++; Write-FixtureConfig $f.ConfigPath $f.Config
+            $f.State.RoleResponses.rerank = @{ StatusCode = 200; Content = $scores }
+            { Invoke-Install $f } | Should -Throw 'The rerank check failed.'
+        }
+    }
+
+    It 'T8a refuses an error status even when its body would pass' {
+        $f.State.RoleResponses.gen = @{ StatusCode = 500; Content = '{"choices":[{"message":{"content":"ready"}}]}' }
+        { Invoke-Install $f } | Should -Throw 'The gen check failed.'
+    }
+
+    It 'T8a sends the bulk embedding body and rejects a short vector' {
+        $content = 'bulk model'
+        $name = 'bulk.gguf'
+        [IO.File]::WriteAllText((Join-Path $f.Models $name), $content)
+        $f.Config.Models.bulk = @{ Name = $name; Url = 'https://example.invalid/bulk'; Hash = (Get-TextHash $content); Device = 'card'; Check = 'embedding'; Context = 8192; Ttl = 1800; ConcurrencyLimit = 10; Flags = '--embedding --pooling last' }
+        $f.Config.Groups.card.Members += 'bulk'
+        Write-FixtureConfig $f.ConfigPath $f.Config
+        Invoke-Install $f
+        $call = @($f.State.RoleCalls | Where-Object { $_.Body.model -eq 'bulk' })[0]
+        $call.Uri | Should -BeLike '*/v1/embeddings'
+        $call.Body.input | Should -BeExactly 'installation check'
+        $call.Body.model | Should -BeExactly 'bulk'
+        $f.Config.Models.bulk.Ttl++; Write-FixtureConfig $f.ConfigPath $f.Config
+        $f.State.RoleResponses.bulk = @{ StatusCode = 200; Content = '{"data":[{"embedding":[1,2]}]}' }
+        { Invoke-Install $f } | Should -Throw 'The bulk check failed.'
+    }
+
+    It 'T8a refuses a blank chat answer and sends the specified body' {
+        $f.State.RoleResponses.gen = @{ StatusCode = 200; Content = '{"choices":[{"message":{"content":"  "}}]}' }
+        { Invoke-Install $f } | Should -Throw 'The gen check failed.'
+        $call = @($f.State.RoleCalls | Where-Object { $_.Body.model -eq 'gen' })[0]
+        $call.Uri | Should -BeLike '*/v1/chat/completions'
+        $call.Body.messages[0].content | Should -BeExactly 'Reply with the word ready.'
+        $call.Body.temperature | Should -Be 0
+        $call.Body.max_tokens | Should -Be 60
+        $call.Body.chat_template_kwargs.enable_thinking | Should -BeFalse
+    }
+
+    It 'T8b rejects an unknown Check and an unknown group member before download' {
+        $f.Config.Models.gen.Check = 'ping'; Write-FixtureConfig $f.ConfigPath $f.Config
+        { Invoke-Install $f } | Should -Throw 'Models.gen.Check must be embedding, rerank or chat: ping'
+        $f.Config.Models.gen.Remove('Check'); Write-FixtureConfig $f.ConfigPath $f.Config
+        { Invoke-Install $f } | Should -Throw 'Models.gen.Check must be embedding, rerank or chat: '
+        $f.Config.Models.gen.Check = 'chat'; $f.Config.Groups.card.Members += 'ghost'
+        Write-FixtureConfig $f.ConfigPath $f.Config
+        { Invoke-Install $f } | Should -Throw 'card lists ghost, which is no model or service'
+        @($f.State.Events | Where-Object { $_ -match '^(download|stop|start|permissions):' }).Count | Should -Be 0
     }
 }
 
@@ -982,7 +1189,7 @@ Describe 'python services' {
             $entry.ttl | Should -Be 600
             $entry.concurrencyLimit | Should -Be 10
         }
-        @($yaml.groups['on-demand'].members | Sort-Object) | Should -Be @('embed', 'gen', 'gliner', 'minicheck', 'rerank')
+        @($yaml.groups.card.members | Sort-Object) | Should -Be @('gen', 'gliner', 'minicheck', 'rerank')
         $yaml.healthCheckTimeout | Should -Be 300
     }
 

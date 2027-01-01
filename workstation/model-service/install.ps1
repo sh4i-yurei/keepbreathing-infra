@@ -9,7 +9,7 @@ param(
     [scriptblock] $ExtractAction, [scriptblock] $ValidateAction, [scriptblock] $ServiceQueryAction,
     [scriptblock] $RegisterAction, [scriptblock] $StartAction, [scriptblock] $StopAction,
     [scriptblock] $RemoveAction, [scriptblock] $ProcessQueryAction, [scriptblock] $VersionAction,
-    [scriptblock] $EmbedCheckAction, [scriptblock] $PermissionsAction, [scriptblock] $RenameAction,
+    [scriptblock] $EmbedCheckAction, [scriptblock] $RoleCheckAction, [scriptblock] $PermissionsAction, [scriptblock] $RenameAction,
     [scriptblock] $SleepAction, [scriptblock] $CopyAction,
     [scriptblock] $ServeStatusAction, [scriptblock] $ServeSetAction, [scriptblock] $ServeOffAction,
     [string] $PyRoot = 'D:\model-service\py',
@@ -38,6 +38,7 @@ if (-not $RemoveAction) { $RemoveAction = { param($name) & (Join-Path $Destinati
 if (-not $ProcessQueryAction) { $ProcessQueryAction = { param($path) @(Get-CimInstance Win32_Process -Filter "name = 'llama-server.exe'" | Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($path, [StringComparison]::OrdinalIgnoreCase) }) } }
 if (-not $VersionAction) { $VersionAction = { param($path) $output = & $path --version 2>&1; @{ ExitCode = $LASTEXITCODE; StandardError = ($output | Out-String) } } }
 if (-not $EmbedCheckAction) { $EmbedCheckAction = { param($uri, $timeout) $body = @{ model = 'embed'; input = 'installation check' } | ConvertTo-Json; $response = Invoke-WebRequest -Uri $uri -Method Post -ContentType 'application/json' -Body $body -TimeoutSec $timeout; $data = $response.Content | ConvertFrom-Json; @{ StatusCode = [int] $response.StatusCode; Vector = @($data.data[0].embedding) } } }
+if (-not $RoleCheckAction) { $RoleCheckAction = { param($uri, $body, $timeout) $response = Invoke-WebRequest -Uri $uri -Method Post -ContentType 'application/json' -Body $body -TimeoutSec $timeout -SkipHttpErrorCheck; @{ StatusCode = [int] $response.StatusCode; Content = [string] $response.Content } } }
 if (-not $PermissionsAction) { $PermissionsAction = { param($path, $rules) $acl = Get-Acl -LiteralPath $path; $acl.SetAccessRuleProtection($true, $false); foreach ($existing in @($acl.Access)) { $acl.RemoveAccessRuleAll($existing) }; foreach ($rule in @(@('SYSTEM', 'FullControl'), @('BUILTIN\Administrators', 'FullControl'), @('BUILTIN\Users', 'ReadAndExecute'))) { $access = [Security.AccessControl.FileSystemAccessRule]::new($rule[0], $rule[1], 'ContainerInherit,ObjectInherit', 'None', 'Allow'); $acl.SetAccessRule($access) }; Set-Acl -LiteralPath $path -AclObject $acl } }
 if (-not $RenameAction) { $RenameAction = { param($from, $to) Move-Item -LiteralPath $from -Destination $to } }
 if (-not $SleepAction) { $SleepAction = { param($seconds) Start-Sleep -Seconds $seconds } }
@@ -186,6 +187,40 @@ function Test-Embedding {
     if ($result.StatusCode -ne 200 -or @($result.Vector).Count -ne 1024) { throw 'The embeddings check failed.' }
     foreach ($n in $result.Vector) { if ($n -isnot [ValueType]) { throw 'The embeddings check returned a nonnumeric vector.' } }
 }
+function Test-Role([string] $role) {
+    $kind = $config.Models[$role].Check
+    $body = @{ model = $role }
+    switch ($kind) {
+        'embedding' { $path = '/v1/embeddings'; $body.input = 'installation check' }
+        'rerank' { $path = '/v1/rerank'; $body.query = 'Which port does the web server use?'; $body.documents = @('The cat sleeps on the sofa.', 'The web server listens on port 8080.') }
+        'chat' { $path = '/v1/chat/completions'; $body.messages = @(@{ role = 'user'; content = 'Reply with the word ready.' }); $body.temperature = 0; $body.max_tokens = 60; $body.chat_template_kwargs = @{ enable_thinking = $false } }
+    }
+    try {
+        $result = & $RoleCheckAction "http://127.0.0.1:$($config.ListenPort)$path" ($body | ConvertTo-Json -Depth 8 -Compress) ([int] $config.HealthCheckTimeout + 30)
+        if ($result.StatusCode -ne 200) { throw 'HTTP status' }
+        $answer = ConvertFrom-Json -InputObject $result.Content -AsHashtable
+        switch ($kind) {
+            'embedding' {
+                $vector = $answer.data[0].embedding
+                if (@($vector).Count -ne 1024) { throw 'embedding length' }
+                foreach ($number in $vector) { if ($number -isnot [ValueType] -or $number -is [bool]) { throw 'embedding value' } }
+            }
+            'rerank' {
+                $scores = @{}
+                foreach ($item in $answer.results) {
+                    if ($item.index -in @(0, 1) -and $item.relevance_score -is [ValueType] -and $item.relevance_score -isnot [bool]) {
+                        if ($scores.ContainsKey([int] $item.index)) { throw 'duplicate index' }
+                        $scores[[int] $item.index] = [double] $item.relevance_score
+                    }
+                }
+                if ($scores.Count -ne 2 -or $scores[1] -le $scores[0]) { throw 'rerank scores' }
+            }
+            'chat' {
+                if ([string]::IsNullOrWhiteSpace([string] $answer.choices[0].message.content)) { throw 'blank message' }
+            }
+        }
+    } catch { throw "The $role check failed." }
+}
 function Invoke-ServiceCheck {
     param([string] $Name, [string] $BaseUrl, [int] $TimeoutSeconds, [scriptblock] $Wait, [switch] $Once)
     if ($Name -eq 'gliner') {
@@ -277,12 +312,13 @@ function Get-Pin([hashtable] $pin, [string] $root) {
 }
 function Make-Yaml {
     $lines = @("healthCheckTimeout: $($config.HealthCheckTimeout)", "startPort: $($config.StartPort)", 'models:')
-    foreach ($role in @('embed', 'rerank', 'gen')) {
+    foreach ($role in $modelRoles) {
         $model = $config.Models[$role]
         $serverPath = (Join-Path $llamaRoot 'current/llama-server.exe').Replace('\', '/')
         $modelPath = (Join-Path $ModelRoot $model.Name).Replace('\', '/')
         $flags = if ($model.Flags) { " $($model.Flags)" } else { '' }
-        $cmd = "$serverPath --host 127.0.0.1 --port `${PORT} --model $modelPath --ctx-size $($model.Context) -np 1 --fit on$flags"
+        $placement = if ($model.Device -eq 'card') { '-ngl 99 --fit off' } else { '--device none -ngl 0' }
+        $cmd = "$serverPath --host 127.0.0.1 --port `${PORT} --model $modelPath --ctx-size $($model.Context) -np 1 $placement$flags"
         $lines += "  ${role}:"; $lines += "    cmd: '$cmd'"; $lines += "    ttl: $($model.Ttl)"; $lines += "    concurrencyLimit: $($model.ConcurrencyLimit)"
     }
     foreach ($name in @($config.Services.Keys | Sort-Object)) {
@@ -343,6 +379,7 @@ $pythonRoot = Join-Path $DestinationRoot 'bin/python'
 $servicesRoot = Join-Path $DestinationRoot 'services'
 $pythonBinaries = @('python.exe', 'python312.dll')
 $config = Import-PowerShellDataFile -LiteralPath $ConfigPath
+$modelRoles = @($config.Models.Keys | Sort-Object)
 $serviceNames = @($config.Services.Keys | Sort-Object)
 if ($Uninstall) {
     $dest = $DestinationRoot + $separator
@@ -355,6 +392,24 @@ if ($Uninstall) {
     if ((& $ServiceQueryAction $service) -ne 'Absent') { Stop-ManagedService $llamaRoot; & $RemoveAction $service }
     Remove-Item -LiteralPath $DestinationRoot -Recurse -Force
     return
+}
+
+foreach ($role in $modelRoles) {
+    $device = [string] $config.Models[$role].Device
+    if ($device -cnotin @('card', 'processor')) { throw "Models.$role.Device must be card or processor: $device" }
+    $check = [string] $config.Models[$role].Check
+    if ($check -cnotin @('embedding', 'rerank', 'chat')) { throw "Models.$role.Check must be embedding, rerank or chat: $check" }
+}
+$memberCounts = @{}
+foreach ($name in @($modelRoles) + @($serviceNames)) { $memberCounts[$name] = 0 }
+foreach ($groupName in @($config.Groups.Keys | Sort-Object)) {
+    foreach ($name in $config.Groups[$groupName].Members) {
+        if (-not $memberCounts.ContainsKey($name)) { throw "$groupName lists $name, which is no model or service" }
+        $memberCounts[$name]++
+    }
+}
+foreach ($name in @($memberCounts.Keys | Sort-Object)) {
+    if ($memberCounts[$name] -ne 1) { throw "$name must be in exactly one group" }
 }
 
 # Every download is fetched and checked before anything is built, so a bad pin changes nothing on disk outside the cache and the data roots.
@@ -389,7 +444,7 @@ foreach ($name in $serviceNames) {
     }
     $dataHashes[$name] = Get-TextSha ($hashes -join "`n")
 }
-foreach ($role in @('embed', 'rerank', 'gen')) {
+foreach ($role in $modelRoles) {
     $pin = $config.Models[$role]
     $modelPath = Join-Path $ModelRoot $pin.Name
     if (Test-Path -LiteralPath $modelPath) { $null = Get-Pin $pin $ModelRoot }
@@ -476,7 +531,7 @@ $yamlHash = Get-TextSha $yaml
 $xmlHash = Get-TextSha $xml
 $pins = @{}
 foreach ($key in @('WinSW', 'Swap', 'Llama', 'Cudart', 'Python')) { $pins[$key] = @{ Name = $config.Downloads[$key].Name; Hash = $config.Downloads[$key].Hash } }
-foreach ($key in @('embed', 'rerank', 'gen')) { $pins[$key] = @{ Name = $config.Models[$key].Name; Hash = $config.Models[$key].Hash } }
+foreach ($key in $modelRoles) { $pins[$key] = @{ Name = $config.Models[$key].Name; Hash = $config.Models[$key].Hash } }
 foreach ($name in $serviceNames) { $pins["$name-data"] = @{ Name = "$name-data"; Hash = $dataHashes[$name] } }
 $currentPath = Join-Path $llamaRoot 'current'
 $pythonCurrent = Join-Path $pythonRoot 'current'
@@ -493,7 +548,8 @@ $nltkMissing = @($nltkPaths.Keys | Where-Object { -not (Test-Path -LiteralPath (
 $envChange = -not $manifest -or @($serviceNames | Where-Object { $manifest.Envs.$_ -ne $envNames[$_] }).Count -gt 0
 $dataChange = -not $manifest -or @($serviceNames | Where-Object { $manifest.Pins."$_-data".Hash -ne $pins["$_-data"].Hash }).Count -gt 0
 # The services are checked over HTTP whenever anything they load changed: Python, their code, an environment or a model file.
-$runServiceChecks = $newPython -or $manifest.ServicesHash -ne $servicesHash -or $envChange -or $dataChange -or $envBuild -or $servicesBuild
+$runRoleChecks = $newLlama -or $newConfig
+$runServiceChecks = $runRoleChecks -or $newPython -or $manifest.ServicesHash -ne $servicesHash -or $envChange -or $dataChange -or $envBuild -or $servicesBuild
 if ($manifest -and $manifest.State -eq 'complete' -and -not ($pinChange -or $newConfig -or $newXml -or $newPython -or $runServiceChecks -or $nltkMissing)) { Sync-Serve; 'No changes required.'; return }
 
 foreach ($root in @($DestinationRoot, $PyRoot, $HfRoot, $NltkRoot)) {
@@ -615,7 +671,11 @@ try {
     [IO.File]::WriteAllText($liveXml, $xml, [Text.UTF8Encoding]::new($false))
     if (-not $registered) { & $RegisterAction $service (Join-Path $DestinationRoot "$service.exe") }
     & $StartAction $service
-    if ($newLlama) { Test-Version (Join-Path $currentPath 'llama-server.exe') $config.Downloads.Llama.Version; Test-Embedding }
+    if ($newLlama) { Test-Version (Join-Path $currentPath 'llama-server.exe') $config.Downloads.Llama.Version }
+    if ($runRoleChecks) {
+        Test-Embedding
+        foreach ($role in $modelRoles) { if ($role -ne 'embed') { Test-Role $role } }
+    }
     if ($runServiceChecks) { foreach ($name in $serviceNames) { & $ServiceCheckAction $name $baseUrl $checkTimeout $false } }
 } catch {
     $failure = $_

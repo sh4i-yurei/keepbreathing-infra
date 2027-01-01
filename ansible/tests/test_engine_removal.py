@@ -25,7 +25,7 @@ def credentials_play() -> dict:
 
 def test_hub_keeps_only_the_other_approles_and_no_engine_policies() -> None:
     hub = load("host_vars/hub.yml")
-    assert [role["name"] for role in hub["openbao_approles"]] == [
+    assert [role["name"] for role in hub["hub_openbao_approles"]] == [
         "restore-check",
         "openbao-snapshot",
         "ticket-band",
@@ -36,7 +36,11 @@ def test_hub_keeps_only_the_other_approles_and_no_engine_policies() -> None:
 
 def test_engineserv_retires_the_engine_names() -> None:
     host = load("host_vars/engineserv.yml")
-    assert not host.get("engineserv_openbao_approles")
+    assert host["engineserv_jev_enabled"] is False
+    assert (
+        host["engineserv_openbao_approles"]
+        == "{{ ['jev', 'jev-migrate', 'jev-read'] if engineserv_jev_enabled else [] }}"
+    )
     assert host["engineserv_retired_openbao_approles"] == ["engine", "engine-migrate"]
     assert host["engineserv_retired_databases"] == ["engine"]
     assert host["engineserv_retired_logins"] == [
@@ -67,7 +71,9 @@ def test_credentials_play_removes_retired_approles_after_an_overlap_check() -> N
         == "systemd-credential"
     ]
     assert len(keep) == 1
-    guards = [index for index, task in enumerate(tasks) if "ansible.builtin.assert" in task]
+    guards = [
+        index for index, task in enumerate(tasks) if "ansible.builtin.assert" in task
+    ]
     assert guards and guards[0] < min(keep[0], removal[0])
 
 
@@ -78,7 +84,9 @@ def test_absent_entry_point_is_declared_beside_systemd_credential() -> None:
     assert spec["options"]["openbao_config_credential_approle"]["required"] is True
 
 
-def run_credentials_play(tmp_path: Path, extra: dict) -> subprocess.CompletedProcess[str]:
+def run_credentials_play(
+    tmp_path: Path, extra: dict
+) -> subprocess.CompletedProcess[str]:
     play = credentials_play()
     play["hosts"] = "localhost"
     play["connection"] = "local"
@@ -92,6 +100,7 @@ def run_credentials_play(tmp_path: Path, extra: dict) -> subprocess.CompletedPro
         ANSIBLE_CONFIG=str(ANSIBLE / "ansible.cfg"),
         ANSIBLE_ROLES_PATH=str(ANSIBLE / "roles"),
         ANSIBLE_NOCOLOR="1",
+        ANSIBLE_LOCAL_TEMP=str(tmp_path),
     )
     return subprocess.run(
         ["ansible-playbook", "-i", "localhost,", str(playbook), "-e", f"@{vars_file}"],

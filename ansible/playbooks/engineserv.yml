@@ -36,19 +36,6 @@
     - node_exporter
     - journal_gateway
 
-- name: EngineServ
-  hosts: engineserv
-  force_handlers: true
-  roles:
-    - engineserv
-
-- name: EngineServ's container exporter
-  hosts: engineserv
-  force_handlers: true
-  roles:
-    - role: podman_exporter
-      when: podman_exporter_enabled | default(false) | bool
-
 # engineserv_openbao_approles lists the AppRoles held here; engineserv_reissue_secret_ids
 # lists the ones whose secret IDs this run rotates. engineserv_retired_openbao_approles lists the
 # ones whose credential files are removed, and no name may be on both lists.
@@ -92,3 +79,22 @@
         loop_var: engineserv_approle
       vars:
         openbao_config_credential_approle: "{{ engineserv_approle }}"
+
+- name: EngineServ's secret files
+  hosts: engineserv
+  force_handlers: true
+  roles:
+    - openbao_files
+
+- name: EngineServ
+  hosts: engineserv
+  force_handlers: true
+  roles:
+    - engineserv
+
+- name: EngineServ's container exporter
+  hosts: engineserv
+  force_handlers: true
+  roles:
+    - role: podman_exporter
+      when: podman_exporter_enabled | default(false) | bool

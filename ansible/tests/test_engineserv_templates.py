@@ -8,6 +8,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 
+import pytest
 import yaml
 
 
@@ -243,37 +244,29 @@ def named_tasks(tasks: list[dict]) -> dict[str, dict]:
     return found
 
 
-def run_label_task(
-    tmp_path: Path, contents: str
+def role_tasks(filename: str) -> dict[str, dict]:
+    source = (ANSIBLE / "roles/engineserv/tasks" / filename).read_text()
+    return named_tasks(yaml.safe_load(source))
+
+
+def run_role_tasks(
+    tmp_path: Path, tasks: list[dict], variables: dict, programs: Path | None = None
 ) -> subprocess.CompletedProcess[str]:
-    """Run the role's own label task, as written, on the given Quadlet text."""
-    tasks = named_tasks(
-        yaml.safe_load(
-            (ANSIBLE / "roles/engineserv/tasks/jev-server.yml").read_text()
-        )
-    )
-    shown = {
-        "name": "Show the label",
-        "ansible.builtin.debug": {"msg": "label={{ engineserv_jev_expected_label }}"},
-    }
+    """Run tasks taken from the role, as written, with the given variables."""
     play = {
         "hosts": "localhost",
         "connection": "local",
         "gather_facts": False,
-        "vars": {
-            "engineserv_jev_file_stat": {"stat": {"exists": True}},
-            "engineserv_jev_file_contents": {
-                "content": base64.b64encode(contents.encode()).decode()
-            },
-        },
-        "tasks": [
-            tasks["Record Jev's file label"],
-            shown,
-        ],
+        # ansible.cfg turns privilege escalation on, and the tests must not use it.
+        "become": False,
+        "vars": variables,
+        "tasks": tasks,
     }
-    playbook = tmp_path / "label.yml"
+    playbook = tmp_path / "tasks.yml"
     playbook.write_text(yaml.safe_dump([play]))
     env = {key: os.environ[key] for key in ("PATH", "HOME")}
+    if programs is not None:
+        env["PATH"] = f"{programs}{os.pathsep}{env['PATH']}"
     env.update(
         ANSIBLE_CONFIG=str(ANSIBLE / "ansible.cfg"),
         ANSIBLE_NOCOLOR="1",
@@ -296,7 +289,70 @@ def test_jev_label_is_read_from_the_rendered_file(tmp_path: Path) -> None:
         for line in rendered.splitlines(keepends=True)
         if not line.startswith("Label=")
     )
-    result = run_label_task(tmp_path, rendered)
+    shown = {
+        "name": "Show the label",
+        "ansible.builtin.debug": {"msg": "label={{ engineserv_jev_expected_label }}"},
+    }
+    result = run_role_tasks(
+        tmp_path,
+        [role_tasks("jev-server.yml")["Record Jev's file label"], shown],
+        {
+            "engineserv_jev_file_stat": {"stat": {"exists": True}},
+            "engineserv_jev_file_contents": {
+                "content": base64.b64encode(rendered.encode()).decode()
+            },
+        },
+    )
     assert result.returncode == 0, result.stdout + result.stderr
     label = hashlib.sha256(unlabelled.encode()).hexdigest()
     assert f'"msg": "label={label}"' in result.stdout
+
+
+@pytest.mark.parametrize(
+    ("pinned", "code"),
+    [
+        ({"rc": 0, "stdout": '[{"Id": "running"}]'}, 0),
+        ({"rc": 0, "stdout": '[{"Id": "downloaded-since"}]'}, 2),
+        ({"rc": 125, "stdout": "[]"}, 2),
+    ],
+)
+def test_jev_check_compares_the_running_image_with_the_pinned_one(
+    tmp_path: Path, pinned: dict, code: int
+) -> None:
+    task = role_tasks("jev-server-verify.yml")[
+        "Require Jev's pinned image to be running"
+    ]
+    result = run_role_tasks(
+        tmp_path,
+        [task],
+        {
+            "engineserv_jev_verify_container": {"stdout": '[{"Image": "running"}]'},
+            "engineserv_jev_verify_image": pinned,
+        },
+    )
+    assert result.returncode == code, result.stdout + result.stderr
+    message = "engineserv: the Jev server runs another image than the pinned one"
+    assert (message in result.stdout) == (code == 2)
+
+
+def test_jev_check_waits_until_no_restart_is_queued(tmp_path: Path) -> None:
+    # A stand-in systemctl reports a queued job twice and then none.
+    calls = tmp_path / "calls"
+    stand_in = tmp_path / "bin" / "systemctl"
+    stand_in.parent.mkdir()
+    stand_in.write_text(
+        f'#!/bin/sh\necho "$*" >>{calls}\n'
+        f"if [ $(wc -l <{calls}) -le 2 ]; then echo 41; fi\n"
+    )
+    stand_in.chmod(0o755)
+    task = role_tasks("jev-server-verify.yml")["Wait for Jev's restart to finish"]
+    # The test can't change user, so the task runs as the account running it.
+    for key in ("become", "become_user", "environment"):
+        del task[key]
+    result = run_role_tasks(
+        tmp_path, [task], {"engineserv_jev_health_seconds": 10}, stand_in.parent
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert calls.read_text().splitlines() == [
+        "--user show jev.service -p Job --value"
+    ] * 3

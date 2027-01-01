@@ -852,7 +852,7 @@ as_user systemctl --user stop jev.service
 if play jev-server-verify "$work/jev-verify-stopped.log" pgtest -e "@$jev_new" -e engineserv_jev_health_seconds=20; then fail 'verify accepted stopped Jev'; fi
 expect_failure "$work/jev-verify-stopped.log" 'engineserv: the Jev server did not become healthy; see journalctl _UID='
 as_user systemctl --user start --no-block jev.service; wait_jev || fail 'Jev did not restart'
-if play jev-server-verify "$work/jev-verify-digest.log" pgtest -e "@$jev_new" -e engineserv_jev_image=ghcr.io/sh4i-yurei/jev-decision-layer@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa; then fail 'verify accepted another digest'; fi
+if play jev-server-verify "$work/jev-verify-digest.log" pgtest -e "@$jev_new" -e engineserv_jev_image="$image"; then fail 'verify accepted another digest'; fi
 expect_failure "$work/jev-verify-digest.log" 'engineserv: the Jev server runs another image than the pinned one'
 jev_sql "INSERT INTO schema_migrations(version,name,sha256) VALUES (9999,'ahead','x');" >"$work/jev-extra-migration.log"
 if play jev-server-verify "$work/jev-verify-schema.log" pgtest -e "@$jev_new"; then fail 'verify accepted another schema'; fi

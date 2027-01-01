@@ -572,3 +572,79 @@ def test_purge_waits_for_this_start_to_succeed(
     )
     assert result.returncode == (0 if succeeded else 2), result.stdout + result.stderr
     assert (message in result.stdout) == (not succeeded)
+
+
+def stand_in_program(tmp_path: Path, name: str, script: str) -> Path:
+    stand_in = tmp_path / "bin" / name
+    stand_in.parent.mkdir()
+    stand_in.write_text("#!/bin/sh\n" + script)
+    stand_in.chmod(0o755)
+    return stand_in.parent
+
+
+@pytest.mark.parametrize(
+    ("stale", "reloads"),
+    [("jev-purge.service", True), ("jev-purge.timer", True), ("none", False)],
+)
+def test_purge_reloads_a_system_unit_systemd_calls_stale(
+    tmp_path: Path, stale: str, reloads: bool
+) -> None:
+    # A stand-in systemctl answers for the units it is asked about, as systemctl does.
+    programs = stand_in_program(
+        tmp_path,
+        "systemctl",
+        "gap=\n"
+        'for word; do case $word in *.service|*.timer) printf "$gap"; gap="\\n"\n'
+        f'if [ "$word" = {stale} ]; then echo yes; else echo no; fi;; esac; done\n',
+    )
+    reload = purge_task("Reload systemd for the purge")
+    del reload["ansible.builtin.systemd_service"]
+    reload["ansible.builtin.debug"] = {"msg": "reloaded"}
+    result = run_role_tasks(
+        tmp_path,
+        [purge_task("Read whether the purge's system units need a reload"), reload],
+        {
+            "engineserv_jev_purge_service_write": UNWRITTEN,
+            "engineserv_jev_purge_timer_write": UNWRITTEN,
+        },
+        programs,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert ('"msg": "reloaded"' in result.stdout) == reloads
+
+
+PURGE_FILES = [
+    "/home/pgtest/.config/systemd/user/jev-purge-run.service",
+    "/etc/systemd/system/jev-purge.service",
+    "/etc/systemd/system/jev-purge.timer",
+]
+
+
+@pytest.mark.parametrize("newer", [*PURGE_FILES, None])
+def test_purge_is_owed_when_any_of_its_files_is_newer(
+    tmp_path: Path, newer: str | None
+) -> None:
+    # A stand-in stat gives each of the three files its own time, around a success at 200.
+    answers = "".join(
+        f"{path}) echo {300 if path == newer else 100};;\n" for path in PURGE_FILES
+    )
+    programs = stand_in_program(
+        tmp_path,
+        "stat",
+        "shift 2\nfor path; do case $path in\n" + answers + "esac; done\n",
+    )
+    result = run_role_tasks(
+        tmp_path,
+        [
+            purge_task("Read when the purge's files were written"),
+            purge_task("Record whether the purge is owed"),
+            SHOW_OWED,
+        ],
+        {
+            "engineserv_container_user": "pgtest",
+            "engineserv_jev_purge_record": {"rc": 0, "stdout": "200"},
+        },
+        programs,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f'"msg": "owed={newer is not None}"' in result.stdout

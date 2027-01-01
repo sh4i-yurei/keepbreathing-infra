@@ -521,6 +521,95 @@ test -e /etc/containers/systemd/cloudflared.container || fail 'missing tunnel un
 wait_active
 printf 'PASS a missing tunnel unit: the dry run finishes and a run restores it\n'
 
+# The next cases stop cloudflared while the role is still asking, so its last try is always refused.
+play_pid=
+ready_pid=
+undo_add 'stop the tunnel play and the ready stand-in' undo_tunnel_background
+undo_tunnel_background() {
+  local pid
+  for pid in $play_pid $ready_pid; do
+    kill "$pid" 2>/dev/null || continue
+    for _ in {1..100}; do
+      kill -0 "$pid" 2>/dev/null || break
+      sleep 0.2
+    done
+    if kill -0 "$pid" 2>/dev/null; then kill -KILL "$pid"; fi
+  done
+}
+tunnel_log_has() { grep -F -- "$1" "$last_log" >/dev/null; }
+tunnel_log_wait() {
+  local end=$((SECONDS + 300))
+  while ((SECONDS < end)); do
+    if tunnel_log_has "$1"; then return; fi
+    kill -0 "$play_pid" 2>/dev/null || break
+    sleep 0.2
+  done
+  # The play can write the text and end between the two looks above.
+  if tunnel_log_has "$1"; then return; fi
+  tail -40 "$last_log"
+  fail "the log never showed $1"
+}
+tunnel_refused() {
+  last_log="$work/$1.log"
+  : >"$last_log"
+  # Without PYTHONUNBUFFERED, Ansible holds its retry lines back until the play ends.
+  PYTHONUNBUFFERED=1 ansible-playbook -i localhost, tests/staging/tunnel.yml -e "@$work/tunnel-b.json" >"$last_log" 2>&1 &
+  play_pid=$!
+  # Five retries left gives the stop about 12 seconds to finish before the last try.
+  tunnel_log_wait '(5 retries left)'
+  systemctl stop cloudflared.service
+  tunnel_log_wait '"attempts": 30'
+  if ! grep -F '"attempts": 30' "$last_log" | grep -F '"status": -1' >/dev/null; then
+    tail -40 "$last_log"
+    fail "$1 last try was not refused"
+  fi
+}
+# Waits for the play, checks its recap and returns its exit status.
+tunnel_finish() {
+  local label=$1 failed=$2 status=0
+  wait "$play_pid" || status=$?
+  play_pid=
+  if ! grep -E "localhost[[:space:]]*:.*[[:space:]]failed=$failed[[:space:]].*[[:space:]]rescued=1([[:space:]]|\$)" "$last_log" >/dev/null; then
+    tail -40 "$last_log"
+    fail "$label recap differs"
+  fi
+  return "$status"
+}
+tunnel_answered() {
+  if ! tunnel_log_has "cloudflared did not connect to Cloudflare: http://127.0.0.1:20241/ready answered $2 instead of 200 for 60 seconds"; then
+    tail -40 "$last_log"
+    fail "$1 readiness message differs"
+  fi
+}
+
+tunnel_refused tunnel-restarting
+# Long enough that asking only once more is still refused.
+sleep 5
+systemctl start cloudflared.service
+if tunnel_finish tunnel-restarting 1; then fail 'tunnel-restarting run passed with a made-up token'; fi
+tunnel_answered tunnel-restarting 503
+printf 'PASS a last try refused during a restart still reports what cloudflared answers\n'
+
+mkdir "$work/ready-answer"
+: >"$work/ready-answer/ready"
+tunnel_refused tunnel-connected
+sleep 5
+python3 -m http.server 20241 --bind 127.0.0.1 --directory "$work/ready-answer" >"$work/ready-server.log" 2>&1 &
+ready_pid=$!
+if ! tunnel_finish tunnel-connected 0; then
+  tail -40 "$last_log"
+  fail 'tunnel-connected run failed'
+fi
+kill "$ready_pid"
+wait "$ready_pid" || true
+ready_pid=
+printf 'PASS a tunnel that connects after a refused last try passes\n'
+
+tunnel_refused tunnel-stopped
+if tunnel_finish tunnel-stopped 1; then fail 'tunnel-stopped run passed without cloudflared'; fi
+tunnel_answered tunnel-stopped -1
+printf 'PASS a cloudflared that never answers fails with the refused connection\n'
+
 for index in "${!generated_names[@]}"; do
   if grep -F -- "${generated_values[index]}" "$work"/*.log >/dev/null; then
     fail "${generated_names[index]} appeared in run output"

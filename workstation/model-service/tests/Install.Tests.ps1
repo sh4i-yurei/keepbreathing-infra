@@ -60,7 +60,7 @@ function New-ModelFixture {
                 (New-HfFile $dataStore 'lytang/MiniCheck-Flan-T5-Large' 'c3f6482d13e7cc81748e853723befc286f29d949' 'config.json'))
             Sources = @((New-SourceFile $dataStore '__init__.py'), (New-SourceFile $dataStore 'inference.py'), (New-SourceFile $dataStore 'utils.py')); Nltk = $nltk }
     }
-    $config = @{ Downloads = $downloads; Models = $modelData; Groups = @{ card = @{ Swap = $true; Exclusive = $false; Persistent = $false; Members = @('rerank', 'gen', 'gliner', 'minicheck') }; processor = @{ Swap = $false; Exclusive = $false; Persistent = $true; Members = @('embed') } }; Services = $services; HealthCheckTimeout = 900; ListenPort = 8410; StartPort = 5800 }
+    $config = @{ Downloads = $downloads; Models = $modelData; Groups = @{ card = @{ Swap = $true; Exclusive = $false; Persistent = $false; Members = @('rerank', 'gen', 'gliner', 'minicheck') }; processor = @{ Swap = $false; Exclusive = $false; Persistent = $true; Members = @('embed') } }; Services = $services; HealthCheckTimeout = 300; ListenPort = 8410; StartPort = 5800 }
     $configPath = Join-Path $CaseRoot 'config.psd1'
     Write-FixtureConfig $configPath $config
     $state = @{ Events = [Collections.Generic.List[string]]::new(); ManifestPath = (Join-Path $destination 'install-manifest.json'); LlamaRoot = (Join-Path $destination 'bin/llama.cpp'); FoldersAtEmbed = @(); Service = 'Absent'; FailEmbed = $false; BadVector = $false; FailValidate = $false; FailVersion = $false; FailRestoreVersion = $false; RenameFailures = @{}; EmbedCalls = 0; EmbedResponses = [Collections.Generic.Queue[object]]::new(); RoleResponses = @{}; RoleCalls = [Collections.Generic.List[object]]::new(); Downloaded = @(); DownloadPaths = @(); ServeResponses = [Collections.Generic.Queue[object]]::new(); Destination = $destination; DataStore = $dataStore; DataDownloaded = @(); WrongContent = @{}; FailPip = $false; FailPyVersion = $false; FailPrecheck = $false; ServiceCheckFailures = @{}; PrecheckArgs = @{}; RulesByPath = @{}; PreviousAtStop = [Collections.Generic.List[string]]::new(); ServiceCheckCalls = [Collections.Generic.List[string]]::new(); XmlAtStart = [Collections.Generic.List[string]]::new() }
@@ -739,9 +739,40 @@ Describe 'model turns and post-start checks' {
         $real.Models.gen.Check | Should -BeExactly 'chat'
         foreach ($name in @('embed-bulk', 'rerank', 'gen')) { $real.Models[$name].Ttl | Should -Be 1800 }
         foreach ($name in @('gliner', 'minicheck')) { $real.Services[$name].Ttl | Should -Be 1800 }
+
+        # Write the YAML from the repository's layout, with fixture downloads in place of the real files.
+        foreach ($role in @($real.Models.Keys)) {
+            $model = $real.Models[$role].Clone()
+            $null = $model.Remove('Size')
+            $model.Url = "https://example.invalid/real/$role"
+            $model.Hash = Get-TextHash "real $role"
+            [IO.File]::WriteAllText((Join-Path $f.Models $model.Name), "real $role")
+            $f.Config.Models[$role] = $model
+        }
+        foreach ($name in @($real.Services.Keys)) {
+            foreach ($key in @('Ttl', 'ConcurrencyLimit')) { $f.Config.Services[$name][$key] = $real.Services[$name][$key] }
+        }
+        $f.Config.Groups = $real.Groups
+        $f.Config.HealthCheckTimeout = $real.HealthCheckTimeout
+        Write-FixtureConfig $f.ConfigPath $f.Config
+        Invoke-Install $f
+        $yaml = Get-Yaml $f
+        $yaml.healthCheckTimeout | Should -Be 900
+        @($yaml.groups.Keys | Sort-Object) | Should -Be @('card', 'processor')
+        $yaml.groups.processor.persistent | Should -BeTrue
+        $yaml.groups.processor.swap | Should -BeFalse
+        $yaml.groups.processor.exclusive | Should -BeFalse
+        @($yaml.groups.processor.members) | Should -Be @('embed')
+        $yaml.groups.card.persistent | Should -BeFalse
+        $yaml.groups.card.swap | Should -BeTrue
+        $yaml.groups.card.exclusive | Should -BeFalse
+        @($yaml.groups.card.members | Sort-Object) | Should -Be @('embed-bulk', 'gen', 'gliner', 'minicheck', 'rerank')
+        $yaml.models.embed.ttl | Should -Be 0
+        $yaml.models.embed.cmd | Should -Match 'Qwen3-Embedding-0\.6B-f16\.gguf --ctx-size 8192 '
+        foreach ($name in @('embed-bulk', 'rerank', 'gen', 'gliner', 'minicheck')) { $yaml.models[$name].ttl | Should -Be 1800 }
     }
 
-    It 'T6 requires every model and service in exactly one group before download' {
+    It 'T6requires every model and service in exactly one group before download' {
         $f.Config.Groups.processor.Members = @()
         Write-FixtureConfig $f.ConfigPath $f.Config
         { Invoke-Install $f } | Should -Throw 'embed must be in exactly one group'
@@ -760,8 +791,8 @@ Describe 'model turns and post-start checks' {
         $events.IndexOf('start:wms-llama-swap') | Should -BeLessThan $events.IndexOf('embed')
         $f.State.EmbedCalls | Should -Be 1
         @($f.State.RoleCalls | ForEach-Object { $_.Body.model }) | Should -Be @('gen', 'rerank')
-        @($f.State.RoleCalls | ForEach-Object { $_.Timeout }) | Should -Be @(930, 930)
-        @($f.State.ServiceCheckCalls) | Should -Be @('gliner:930:False', 'minicheck:930:False')
+        @($f.State.RoleCalls | ForEach-Object { $_.Timeout }) | Should -Be @(330, 330)
+        @($f.State.ServiceCheckCalls) | Should -Be @('gliner:330:False', 'minicheck:330:False')
         (Get-Manifest $f).State | Should -BeExactly 'complete'
         $f.State.Events.Clear()
         @(Invoke-Install $f) | Should -Be @('No changes required.')
@@ -793,7 +824,8 @@ Describe 'model turns and post-start checks' {
     }
 
     It 'T8a judges rerank scores by index, whatever the result order' {
-        $f.State.RoleResponses.rerank = @{ StatusCode = 200; Content = '{"results":[{"index":1,"relevance_score":0.9},{"index":0,"relevance_score":0.1}]}' }
+        # The right document wins although it stands second in the results.
+        $f.State.RoleResponses.rerank = @{ StatusCode = 200; Content = '{"results":[{"index":0,"relevance_score":0.1},{"index":1,"relevance_score":0.9}]}' }
         Invoke-Install $f
         $call = @($f.State.RoleCalls | Where-Object { $_.Body.model -eq 'rerank' })[0]
         $call.Uri | Should -BeLike '*/v1/rerank'
@@ -804,6 +836,11 @@ Describe 'model turns and post-start checks' {
             $f.State.RoleResponses.rerank = @{ StatusCode = 200; Content = $scores }
             { Invoke-Install $f } | Should -Throw 'The rerank check failed.'
         }
+    }
+
+    It 'T8a refuses an error status even when its body would pass' {
+        $f.State.RoleResponses.gen = @{ StatusCode = 500; Content = '{"choices":[{"message":{"content":"ready"}}]}' }
+        { Invoke-Install $f } | Should -Throw 'The gen check failed.'
     }
 
     It 'T8a sends the bulk embedding body and rejects a short vector' {
@@ -1153,7 +1190,7 @@ Describe 'python services' {
             $entry.concurrencyLimit | Should -Be 10
         }
         @($yaml.groups.card.members | Sort-Object) | Should -Be @('gen', 'gliner', 'minicheck', 'rerank')
-        $yaml.healthCheckTimeout | Should -Be 900
+        $yaml.healthCheckTimeout | Should -Be 300
     }
 
     It 'P2 refuses a space or quote in <Root> before any download' -ForEach @(
@@ -1176,7 +1213,7 @@ Describe 'python services' {
             $events.IndexOf("servicecheck:$service") | Should -BeGreaterThan $events.IndexOf('start:wms-llama-swap')
         }
         # The check gets the configured health-check timeout plus 30 seconds and waits through a busy service.
-        ($f.State.ServiceCheckCalls -join ',') | Should -BeExactly 'gliner:930:False,minicheck:930:False'
+        ($f.State.ServiceCheckCalls -join ',') | Should -BeExactly 'gliner:330:False,minicheck:330:False'
         $f.State.Events.Clear()
         @(Invoke-Install $f) | Should -Be @('No changes required.')
         @($f.State.Events | Where-Object { $_ -match '^(pip|pyversion|precheck|servicecheck|stop|start):' }).Count | Should -Be 0
@@ -1409,7 +1446,7 @@ Describe 'python services' {
         $after = @(Get-EventsAfterLastStop $f)
         foreach ($event in @('start:wms-llama-swap', 'embed', 'servicecheck:gliner', 'servicecheck:minicheck')) { @($after | Where-Object { $_ -eq $event }).Count | Should -Be 1 }
         # The new install's checks wait through a busy service; the restored install's checks ask once.
-        ($f.State.ServiceCheckCalls -join ',') | Should -BeExactly 'gliner:930:False,minicheck:930:False,gliner:930:True,minicheck:930:True'
+        ($f.State.ServiceCheckCalls -join ',') | Should -BeExactly 'gliner:330:False,minicheck:330:False,gliner:330:True,minicheck:330:True'
         $m = Get-Manifest $f
         $m.State | Should -BeExactly 'partial'
         $m.PythonHash | Should -BeExactly $before.PythonHash
@@ -1653,7 +1690,7 @@ Describe 'python services' {
         $repair = @(Get-RepairEvents $f)
         foreach ($event in @('stop:wms-llama-swap', 'start:wms-llama-swap', 'embed', 'pyversion:current', 'servicecheck:gliner', 'servicecheck:minicheck')) { @($repair | Where-Object { $_ -eq $event }).Count | Should -Be 1 }
         @($repair | Where-Object { $_ -like 'version:*' }).Count | Should -Be 1
-        ($f.State.ServiceCheckCalls -join ',') | Should -BeExactly 'gliner:930:True,minicheck:930:True'
+        ($f.State.ServiceCheckCalls -join ',') | Should -BeExactly 'gliner:330:True,minicheck:330:True'
         Get-PythonHash (Join-Path $f.Destination 'bin/python/current') | Should -BeExactly $before.PythonHash
         Get-FileText (Join-Path $f.Destination 'bin/llama.cpp/current/llama-server.exe') | Should -BeExactly 'llama-b12451'
         Get-Bytes64 (Join-Path $f.Destination 'config.yaml') | Should -BeExactly $config
@@ -1701,7 +1738,7 @@ Describe 'python services' {
         foreach ($event in @('stop:wms-llama-swap', 'start:wms-llama-swap', 'embed', 'servicecheck:gliner', 'servicecheck:minicheck')) { @($repair | Where-Object { $_ -eq $event }).Count | Should -Be 1 }
         # The service starts on the last good service file as well as the last good configuration.
         $f.State.XmlAtStart[0] | Should -BeExactly $xml
-        ($f.State.ServiceCheckCalls -join ',') | Should -BeExactly 'gliner:930:True,minicheck:930:True'
+        ($f.State.ServiceCheckCalls -join ',') | Should -BeExactly 'gliner:330:True,minicheck:330:True'
         Get-FileText (Join-Path $f.Destination 'config.yaml') | Should -BeExactly $config
         (Get-Manifest $f).State | Should -BeExactly 'complete'
     }
@@ -1731,7 +1768,7 @@ Describe 'python services' {
         & $Change $m
         Save-TestManifest $f $m
         @(Invoke-Install $f) | Should -Not -Contain 'No changes required.'
-        ($f.State.ServiceCheckCalls -join ',') | Should -BeExactly 'gliner:930:False,minicheck:930:False'
+        ($f.State.ServiceCheckCalls -join ',') | Should -BeExactly 'gliner:330:False,minicheck:330:False'
         (Get-Manifest $f).State | Should -BeExactly 'complete'
     }
 

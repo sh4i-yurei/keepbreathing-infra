@@ -5,7 +5,14 @@ import json
 import os
 from contextlib import redirect_stdout
 from http.client import IncompleteRead
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+import pwd
+import socket
+import stat
+import subprocess
+import sys
+import threading
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -91,15 +98,11 @@ def invoke(case, action="fetch"):
     return status, output.getvalue().strip()
 
 
-def http(
-    monkeypatch, *, value_overrides=None, login=None, revoke=None, timeout_record=None
-):
+def http(monkeypatch, *, value_overrides=None, login=None, revoke=None):
     calls = []
     values = VALUES | (value_overrides or {})
 
     def request(req, timeout):
-        if timeout_record is not None:
-            timeout_record.append(timeout)
         path = req.full_url.removeprefix("https://bao.invalid/v1/")
         body = json.loads(req.data) if req.data else None
         token = req.headers.get("X-vault-token")
@@ -349,15 +352,15 @@ def test_f10_check_without_opening_secret(case, monkeypatch, damage, reason):
         )
     else:
         target.chmod(0o440)
-    real_open = Path.open
+    real_open, opened = Path.open, []
 
-    def guarded_open(path, *args, **kwargs):
-        if path.parent == case.folder:
-            raise AssertionError("opened a secret")
+    def recording_open(path, *args, **kwargs):
+        opened.append(path)
         return real_open(path, *args, **kwargs)
 
-    with patch.object(Path, "open", guarded_open):
+    with patch.object(Path, "open", recording_open):
         rc, output = invoke(case, "check")
+    assert [path for path in opened if path.parent == case.folder] == []
     assert rc == 1 and f"typesafe-api-key {reason}" in output
 
 
@@ -421,3 +424,318 @@ def test_f6_value_that_cannot_be_written_still_revokes(case, monkeypatch):
     assert invoke(case)[0] == 1
     assert calls[-1][0] == "auth/token/revoke-self"
     assert (case.folder / "pgpass").read_text() == "old\n"
+
+
+MAPPING = "openbao-files: jev: account or uid mapping is missing"
+OUTSIDE = "openbao-files: jev: container uid is outside the mapping"
+CREDENTIALS = "openbao-files: jev: systemd credentials are missing"
+PROGRAM = (
+    Path(__file__).resolve().parents[1] / "roles/openbao_files/files/openbao-files.py"
+)
+
+
+def configure(case, **changes):
+    case.config.update(changes)
+    case.cfg.write_text(json.dumps(case.config))
+
+
+@pytest.mark.parametrize(
+    "mapped,container,line",
+    [
+        (-1, 10001, MAPPING),
+        (70000, 10001, MAPPING),
+        (65536, 65536, MAPPING),
+        ("999", 10001, MAPPING),
+        (999, 998, OUTSIDE),
+        (999, 1000.0, OUTSIDE),
+        (999, 65537, OUTSIDE),
+    ],
+)
+def test_a_number_outside_the_mapping_is_named(
+    case, monkeypatch, mapped, container, line
+):
+    configure(case, mapped_uid=mapped, container_uid=container)
+    http(monkeypatch)
+    assert invoke(case) == (1, line)
+
+
+@pytest.mark.parametrize("number", [0, 65535])
+def test_the_ends_of_the_mapping_are_the_account(case, monkeypatch, number):
+    configure(case, mapped_uid=number, container_uid=number)
+    seen = []
+    monkeypatch.setattr(program.os, "fchown", lambda _fd, uid, _gid: seen.append(uid))
+    http(monkeypatch)
+    assert invoke(case)[0] == 0
+    assert seen == [1009, 1009]
+
+
+def test_the_range_is_the_one_on_the_accounts_own_whole_line(case, monkeypatch):
+    case.subuid.write_text(
+        "other:100000:65536\nkeepbreath9:1:2:3\nkeepbreath9:5\nkeepbreath9:589824:65536\n"
+    )
+    seen = []
+    monkeypatch.setattr(program.os, "fchown", lambda _fd, uid, _gid: seen.append(uid))
+    http(monkeypatch)
+    assert invoke(case)[0] == 0
+    assert seen == [599824, 599824]
+
+
+@pytest.mark.parametrize(
+    "subuid", [None, "", "keepbreath9:x:65536\n", "keepbreath9:589824:10\n"]
+)
+def test_a_range_that_can_not_be_used_is_named(case, monkeypatch, subuid):
+    if subuid is None:
+        case.subuid.unlink()
+    else:
+        case.subuid.write_text(subuid)
+    http(monkeypatch)
+    assert invoke(case) == (1, MAPPING)
+    assert list(case.folder.iterdir()) == []
+
+
+@pytest.mark.parametrize("damage", ["unset", "missing", "empty"])
+def test_missing_credentials_are_named(case, monkeypatch, damage):
+    if damage == "unset":
+        monkeypatch.delenv("CREDENTIALS_DIRECTORY")
+    elif damage == "missing":
+        (case.credentials / "jev-secret-id").unlink()
+    else:
+        (case.credentials / "jev-role-id").write_text("\n")
+    calls = http(monkeypatch)
+    assert invoke(case) == (1, CREDENTIALS)
+    assert calls == []
+
+
+def test_only_the_line_end_is_taken_from_a_credential(case, monkeypatch):
+    (case.credentials / "jev-role-id").write_text("role-private \n")
+    (case.credentials / "jev-secret-id").write_text("id-privateX\n")
+    calls = http(monkeypatch)
+    assert invoke(case)[0] == 0
+    assert calls[0][1] == {"role_id": "role-private ", "secret_id": "id-privateX"}
+
+
+@pytest.mark.parametrize("token", ["", 5])
+def test_a_sign_in_without_a_token_is_named(case, monkeypatch, token):
+    calls = http(monkeypatch, login=(200, {"auth": {"client_token": token}}))
+    assert invoke(case) == (1, "openbao-files: jev: sign-in answered without a token")
+    assert len(calls) == 1
+
+
+def test_an_error_status_is_refused(case, monkeypatch):
+    http(monkeypatch, login=(400, {}))
+    assert invoke(case) == (1, "openbao-files: jev: answered 400")
+
+
+def test_a_value_with_a_carriage_return_is_refused(case, monkeypatch):
+    http(monkeypatch, value_overrides={"jev/typesafe-api-key": "a\rb"})
+    assert invoke(case) == (
+        1,
+        "openbao-files: jev: jev/typesafe-api-key has an invalid value",
+    )
+
+
+@pytest.mark.parametrize(
+    "action,config,line",
+    [
+        ("fetch", None, "openbao-files: unknown: could not prepare the secret files"),
+        ("other", "good", "openbao-files: jev: unknown action"),
+    ],
+)
+def test_a_call_that_can_not_be_carried_out_says_so(case, action, config, line):
+    if config is None:
+        case.cfg.unlink()
+    assert invoke(case, action) == (1, line)
+
+
+@pytest.fixture
+def selinux(case, monkeypatch, tmp_path):
+    """A machine with SELinux, whose chcon is a stand-in that writes down what it was asked."""
+    enforce = tmp_path / "enforce"
+    enforce.write_text("1")
+    monkeypatch.setattr(program, "SELINUX_ENFORCE", str(enforce))
+    log = tmp_path / "chcon.log"
+    chcon = tmp_path / "bin" / "chcon"
+    chcon.parent.mkdir()
+
+    def install(status):
+        chcon.write_text(
+            f'#!/bin/sh\necho "$*" >>{log}\necho noise\necho noise >&2\nexit {status}\n'
+        )
+        chcon.chmod(0o755)
+
+    monkeypatch.setenv("PATH", f"{chcon.parent}:{os.environ['PATH']}")
+    return SimpleNamespace(install=install, log=log)
+
+
+def test_the_folder_and_each_new_file_are_labelled(case, monkeypatch, selinux, capfd):
+    selinux.install(0)
+    http(monkeypatch)
+    assert program.main("fetch", str(case.cfg)) == 0
+    assert capfd.readouterr() == ("openbao-files: jev: 2 files written\n", "")
+    asked = [line.split() for line in selinux.log.read_text().splitlines()]
+    assert all(line[:4] == ["-t", "container_file_t", "-l", "s0"] for line in asked)
+    folder, *files = [Path(line[4]) for line in asked]
+    assert folder == case.folder
+    assert len(set(files)) == 2
+    assert all(
+        file.parent == case.folder and file.name.startswith(".new.") for file in files
+    )
+
+
+def test_a_label_that_fails_writes_no_file(case, monkeypatch, selinux):
+    selinux.install(1)
+    http(monkeypatch)
+    assert invoke(case) == (
+        1,
+        "openbao-files: jev: could not prepare the secret files",
+    )
+    assert list(case.folder.iterdir()) == []
+
+
+@pytest.fixture
+def bao(monkeypatch):
+    """A real HTTP server that answers as OpenBao does and keeps every request."""
+    requests, answers = [], {}
+    answers["auth/approle/login"] = (
+        200,
+        b'{"auth": {"client_token": "token-private"}}',
+    )
+    answers["auth/token/revoke-self"] = (204, b"")
+    for secret, value in VALUES.items():
+        body = json.dumps({"data": {"data": {"value": value}}}).encode()
+        answers[f"secret/data/{secret}"] = (200, body)
+
+    class Handler(BaseHTTPRequestHandler):
+        def answer(self):
+            body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+            requests.append(
+                (
+                    self.command,
+                    self.path,
+                    self.headers.get("Content-Type"),
+                    self.headers.get("X-Vault-Token"),
+                    body,
+                )
+            )
+            status, payload = answers[self.path.split("/v1/", 1)[1]]
+            self.send_response(status)
+            self.end_headers()
+            self.wfile.write(payload)
+
+        do_GET = do_POST = answer
+
+        def log_message(self, *_):
+            pass
+
+    for name in ("http_proxy", "HTTP_PROXY"):
+        monkeypatch.delenv(name, raising=False)
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, args=(0.01,))
+    thread.start()
+    yield SimpleNamespace(
+        url=f"http://127.0.0.1:{server.server_port}",
+        requests=requests,
+        answers=answers,
+    )
+    server.shutdown()
+    server.server_close()
+    thread.join()
+
+
+@pytest.fixture
+def own_set(tmp_path, monkeypatch, bao):
+    """A set whose files belong to whoever runs the test, so nothing is stood in for."""
+    folder = tmp_path / "own"
+    folder.mkdir()
+    credentials = tmp_path / "ids"
+    credentials.mkdir()
+    (credentials / "jev-role-id").write_text("role-private\n")
+    (credentials / "jev-secret-id").write_text("id-private\n")
+    monkeypatch.setenv("CREDENTIALS_DIRECTORY", str(credentials))
+    monkeypatch.setattr(program, "SELINUX_ENFORCE", str(tmp_path / "no-selinux"))
+    config = {
+        "approle": "jev",
+        "account": pwd.getpwuid(os.getuid()).pw_name,
+        "container_uid": 999,
+        "mapped_uid": 999,
+        # A path of its own, which has to stay as it is.
+        "address": f"{bao.url}/baoX/",
+        "folder": str(folder),
+        "files": [
+            {"name": "pgpass", "secret": "jev/database-password"},
+            {"name": "typesafe-api-key", "secret": "jev/typesafe-api-key"},
+        ],
+    }
+    cfg = tmp_path / "own.json"
+    cfg.write_text(json.dumps(config))
+    return SimpleNamespace(folder=folder, cfg=cfg, config=config)
+
+
+def test_a_real_fetch_and_check(own_set, bao):
+    assert invoke(own_set) == (0, "openbao-files: jev: 2 files written")
+    for name, value in [
+        ("pgpass", "password-private"),
+        ("typesafe-api-key", "key-private"),
+    ]:
+        details = os.lstat(own_set.folder / name)
+        assert (details.st_uid, stat.S_IMODE(details.st_mode)) == (os.getuid(), 0o400)
+        assert (own_set.folder / name).read_text() == value + "\n"
+    assert invoke(own_set, "check") == (0, "")
+    json_type, token = "application/json", "token-private"
+    login = b'{"role_id": "role-private", "secret_id": "id-private"}'
+    assert bao.requests == [
+        ("POST", "/baoX/v1/auth/approle/login", json_type, None, login),
+        ("GET", "/baoX/v1/secret/data/jev/database-password", json_type, token, b""),
+        ("GET", "/baoX/v1/secret/data/jev/typesafe-api-key", json_type, token, b""),
+        ("POST", "/baoX/v1/auth/token/revoke-self", json_type, token, b"{}"),
+    ]
+
+
+@pytest.mark.parametrize(
+    "answer,reason",
+    [
+        ((404, b"{}"), "jev/typesafe-api-key answered 404"),
+        ((200, b"not json"), "jev/typesafe-api-key answered invalid JSON"),
+    ],
+)
+def test_a_real_bad_answer_is_named(own_set, bao, answer, reason):
+    bao.answers["secret/data/jev/typesafe-api-key"] = answer
+    assert invoke(own_set) == (1, f"openbao-files: jev: {reason}")
+    assert list(own_set.folder.iterdir()) == []
+
+
+def test_a_server_that_is_not_there_is_named(own_set):
+    with socket.socket() as free:
+        free.bind(("127.0.0.1", 0))
+        port = free.getsockname()[1]
+    own_set.config["address"] = f"http://127.0.0.1:{port}"
+    own_set.cfg.write_text(json.dumps(own_set.config))
+    assert invoke(own_set) == (1, "openbao-files: jev: OpenBao could not be reached")
+
+
+def test_an_account_that_does_not_exist_is_named(own_set):
+    own_set.config["account"] = "no-such-account-here"
+    own_set.cfg.write_text(json.dumps(own_set.config))
+    assert invoke(own_set) == (1, MAPPING)
+
+
+def run_program(*arguments):
+    return subprocess.run(
+        [sys.executable, str(PROGRAM), *arguments],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def test_the_command_line(own_set):
+    wrong = run_program("check")
+    assert (wrong.returncode, wrong.stdout) == (
+        1,
+        "openbao-files: unknown: expected fetch or check and a JSON file\n",
+    )
+    missing = run_program("check", str(own_set.cfg))
+    assert (missing.returncode, missing.stdout) == (
+        1,
+        "openbao-files: jev: pgpass is missing\n",
+    )

@@ -239,7 +239,7 @@ def main(action, config_path):
         return 1
 
 
-if __name__ == "__main__":
+if __name__ == "__main__":  # pragma: no branch - importing does not run the CLI
     if len(sys.argv) != 3:
         print("openbao-files: unknown: expected fetch or check and a JSON file")
         raise SystemExit(1)

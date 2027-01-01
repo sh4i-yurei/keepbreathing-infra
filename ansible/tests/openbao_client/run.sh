@@ -1612,7 +1612,7 @@ grep -Fq 'Would start openbao-files-credsvc.service' "$last_play_log" || fail 'D
 if grep -Fq 'Would start openbao-files-credtwo.service' "$last_play_log"; then fail 'D12 healthy set must stay quiet'; fi
 [[ ! -e /run/openbao-files/credsvc/api-key && $(files_tick credsvc) == "$before_one" ]] || fail 'D12 dry run must repair or start nothing'
 files_play
-printf 'openbao-files: D1-D12 passed\n'
+printf 'openbao-files: D1-D13 passed\n'
 
 rm -f -- "${credential_paths[@]}"
 undo_systemd_run_standin

@@ -302,3 +302,25 @@
   reason: "In a shfmt && or || node, X and Y receive the same flags in both versions; other keys contain metadata. In a pipeline, the extra flag reaches Y, but shfmt rejects a negation after the pipe."
 - mutant: ci.errexit_check.x__skipped__mutmut_63
   reason: "The status-used flag is only tested for truth. Passing None instead of False through an unlisted key produces the same findings."
+- mutant: ansible.roles.openbao_files.files.openbao-files.x_call__mutmut_3
+  reason: urllib stores a header name capitalized, so the request sent is the same.
+- mutant: ansible.roles.openbao_files.files.openbao-files.x_call__mutmut_4
+  reason: urllib stores a header name capitalized, so the request sent is the same.
+- mutant: ansible.roles.openbao_files.files.openbao-files.x_call__mutmut_9
+  reason: urllib stores a header name capitalized, so the request sent is the same.
+- mutant: ansible.roles.openbao_files.files.openbao-files.x_call__mutmut_10
+  reason: urllib stores a header name capitalized, so the request sent is the same.
+- mutant: ansible.roles.openbao_files.files.openbao-files.x_call__mutmut_15
+  reason: urllib sends POST when a request has a body and GET when it has none, which is what the removed words say.
+- mutant: ansible.roles.openbao_files.files.openbao-files.x_call__mutmut_19
+  reason: urllib sends POST when a request has a body and GET when it has none, which is what the removed words say.
+- mutant: ansible.roles.openbao_files.files.openbao-files.x_read_values__mutmut_39
+  reason: The KeyError is caught on the next line and replaced with a message of its own, so its text is never seen.
+- mutant: ansible.roles.openbao_files.files.openbao-files.x_read_values__mutmut_40
+  reason: The KeyError is caught on the next line and replaced with a message of its own, so its text is never seen.
+- mutant: ansible.roles.openbao_files.files.openbao-files.x_read_values__mutmut_41
+  reason: The KeyError is caught on the next line and replaced with a message of its own, so its text is never seen.
+- mutant: ansible.roles.openbao_files.files.openbao-files.x_write_values__mutmut_13
+  reason: Only the length of the random part of a temporary name changes; no file keeps that name.
+- mutant: ansible.roles.openbao_files.files.openbao-files.x_write_values__mutmut_14
+  reason: Only the length of the random part of a temporary name changes; no file keeps that name.

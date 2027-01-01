@@ -26,14 +26,13 @@ def run(*arguments: str) -> subprocess.CompletedProcess[str]:
 
 def play_tasks(output: str, title: str) -> list[str]:
     blocks = re.split(r"(?=^  play #\d+ )", output, flags=re.MULTILINE)[1:]
-    for block in blocks:
-        if re.search(rf"^  play #\d+ \([^)]*\): {re.escape(title)}(?:\t|$)", block):
-            return [
-                line.strip().split("\t")[0]
-                for line in block.splitlines()[1:]
-                if line.startswith("      ")
-            ]
-    raise AssertionError(f"no play named {title}")
+    title_line = rf"^  play #\d+ \([^)]*\): {re.escape(title)}(?:\t|$)"
+    block = next(block for block in blocks if re.search(title_line, block))
+    return [
+        line.strip().split("\t")[0]
+        for line in block.splitlines()[1:]
+        if line.startswith("      ")
+    ]
 
 
 def listed_plays(output: str) -> list[tuple[str, set[str]]]:

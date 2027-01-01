@@ -98,7 +98,7 @@ function New-ModelFixture {
         SleepAction = { param($seconds) $state.Events.Add("sleep:$seconds") }
         CopyAction = { param($from, $to) $state.Events.Add('copy:winsw'); Copy-Item -LiteralPath $from -Destination $to -Force }
         ServeStatusAction = { $state.Events.Add('serve:status'); if ($state.ServeResponses.Count) { $next = $state.ServeResponses.Dequeue(); if ($next -is [string]) { throw $next }; return $next }; @{ Installed = $true; Config = @{}; DnsName = 'wsopticon1.tail4cf2f3.ts.net' } }
-        ServeSetAction = { param($port, $target) $state.Events.Add("serve:set:${port}:$target"); $state.Events.Add("serve:manifest:$((Get-Content $state.ManifestPath -Raw | ConvertFrom-Json).State)") }
+        ServeSetAction = { param($port, $path, $target) $state.Events.Add($(if ($path -ceq '/') { "serve:set:${port}:$target" } else { "serve:set:${port}:${path}:$target" })); $state.Events.Add("serve:manifest:$((Get-Content $state.ManifestPath -Raw | ConvertFrom-Json).State)") }
         ServeOffAction = { param($port) $state.Events.Add("serve:off:$port") }
         PipAction = { param($python, [string[]] $arguments) $state.Events.Add("pip:$($arguments -join ' ')"); if ($state.FailPip) { throw 'pip failed' }; $index = [Array]::IndexOf($arguments, '--target'); if ($index -ge 0) { New-Item -ItemType Directory -Path $arguments[$index + 1] -Force | Out-Null; [IO.File]::WriteAllText((Join-Path $arguments[$index + 1] 'installed.txt'), 'packages') } }
         PythonCheckAction = {
@@ -214,6 +214,26 @@ function New-ServeStatus {
     @{ Installed = $true; DnsName = $HostName; Config = @{ TCP = @{ "$Port" = @{ HTTPS = $true } }; Web = @{ $key = @{ Handlers = @{ '/' = @{ Proxy = $Target } } } } } }
 }
 function Add-ServeResponse { param($Fixture, $Config, [bool] $Installed = $true) $Fixture.State.ServeResponses.Enqueue(@{ Installed = $Installed; Config = $Config; DnsName = 'wsopticon1.tail4cf2f3.ts.net' }) }
+$script:Models = '/bulk/v1/models'
+$script:Embeddings = '/bulk/v1/embeddings'
+$script:SetRoot = 'serve:set:443:http://127.0.0.1:8410'
+$script:SetModels = 'serve:set:443:/bulk/v1/models:http://127.0.0.1:8410/v1/models'
+$script:SetEmbeddings = 'serve:set:443:/bulk/v1/embeddings:http://127.0.0.1:8410/upstream/embed-bulk/v1/embeddings'
+function Set-Paths {
+    param($Fixture, [bool] $Enabled = $true)
+    $Fixture.Config.Publish = @{ Enabled = $Enabled; HttpsPort = 443; Paths = @{ '/bulk/v1/models' = '/v1/models'; '/bulk/v1/embeddings' = '/upstream/embed-bulk/v1/embeddings' } }
+    Write-FixtureConfig $Fixture.ConfigPath $Fixture.Config
+}
+function New-PathStatus {
+    param([string[]] $Mounts = @('/', '/bulk/v1/models', '/bulk/v1/embeddings'))
+    $targets = @{ '/' = 'http://127.0.0.1:8410'; '/bulk/v1/models' = 'http://127.0.0.1:8410/v1/models'; '/bulk/v1/embeddings' = 'http://127.0.0.1:8410/upstream/embed-bulk/v1/embeddings' }
+    $status = New-ServeStatus
+    $handlers = @{}
+    foreach ($mount in $Mounts) { $handlers[$mount] = @{ Proxy = $targets[$mount] } }
+    $status.Config.Web['wsopticon1.tail4cf2f3.ts.net:443'].Handlers = $handlers
+    $status
+}
+function Get-ServeChanges { param($Fixture) @($Fixture.State.Events | Where-Object { $_ -match '^serve:(set|off):' }) }
 function Use-DefaultServeActions { param($Fixture) foreach ($key in @('ServeStatusAction', 'ServeSetAction', 'ServeOffAction')) { $Fixture.Params.Remove($key) } }
 function New-FakeTailscale {
     param($Fixture)
@@ -772,7 +792,7 @@ Describe 'model turns and post-start checks' {
         foreach ($name in @('embed-bulk', 'rerank', 'gen', 'gliner', 'minicheck')) { $yaml.models[$name].ttl | Should -Be 1800 }
     }
 
-    It 'T6requires every model and service in exactly one group before download' {
+    It 'T6 requires every model and service in exactly one group before download' {
         $f.Config.Groups.processor.Members = @()
         Write-FixtureConfig $f.ConfigPath $f.Config
         { Invoke-Install $f } | Should -Throw 'embed must be in exactly one group'
@@ -871,6 +891,33 @@ Describe 'model turns and post-start checks' {
         $call.Body.chat_template_kwargs.enable_thinking | Should -BeFalse
     }
 
+    It 'T8 says why a check failed before it throws: <Name>' -TestCases @(
+        @{ Name = 'status and answer'; Action = { @{ StatusCode = 500; Content = 'no room on the card' } }; Holds = @('gen', '500', 'no room on the card') },
+        @{ Name = 'request failure'; Action = { throw 'timed out' }; Holds = @('gen', 'timed out') }
+    ) {
+        param($Name, $Action, $Holds)
+        $f.Params.RoleCheckAction = $Action
+        $seen = @{ Error = '' }
+        $warnings = @(& { try { Invoke-Install $f } catch { $seen.Error = "$_" } } 3>&1 | Where-Object { $_ -is [Management.Automation.WarningRecord] })
+        $seen.Error | Should -BeExactly 'The gen check failed.'
+        $warnings.Count | Should -Be 1
+        foreach ($text in $Holds) { "$($warnings[0])" | Should -BeLike "*$text*" }
+    }
+
+    It 'T8 puts only the first 200 characters of a long answer in the warning' {
+        $f.State.RoleResponses.gen = @{ StatusCode = 500; Content = ('a' * 200) + ('b' * 4800) }
+        $warnings = @(& { try { Invoke-Install $f } catch { } } 3>&1 | Where-Object { $_ -is [Management.Automation.WarningRecord] })
+        $warnings.Count | Should -Be 1
+        "$($warnings[0])" | Should -BeLike "*$('a' * 200)"
+        "$($warnings[0])" | Should -Not -BeLike '*ab*'
+    }
+
+    It 'T8 gives no warning when every check passes' {
+        $warnings = @(Invoke-Install $f 3>&1 | Where-Object { $_ -is [Management.Automation.WarningRecord] })
+        $warnings.Count | Should -Be 0
+        @($f.State.RoleCalls).Count | Should -BeGreaterThan 0
+    }
+
     It 'T8b rejects an unknown Check and an unknown group member before download' {
         $f.Config.Models.gen.Check = 'ping'; Write-FixtureConfig $f.ConfigPath $f.Config
         { Invoke-Install $f } | Should -Throw 'Models.gen.Check must be embedding, rerank or chat: ping'
@@ -887,6 +934,94 @@ Describe 'Tailscale Serve publishing' {
     BeforeEach { $script:OriginalPath = $env:PATH; $script:f = New-ModelFixture (Join-Path $TestDrive ([guid]::NewGuid().ToString())) }
     AfterEach { $env:PATH = $script:OriginalPath; Remove-Item Env:FAKE_TAILSCALE_DIR -ErrorAction SilentlyContinue }
 
+    It 'T1 sets all three mounts on an empty port and reads them back' {
+        Set-Paths $f
+        Add-ServeResponse $f @{}; $f.State.ServeResponses.Enqueue((New-PathStatus))
+        $output = @(Invoke-Install $f)
+        Get-ServeChanges $f | Should -Be @($SetRoot, $SetEmbeddings, $SetModels)
+        $output | Should -Contain 'Published http://127.0.0.1:8410 at https port 443.'
+    }
+
+    It 'T2 adds only what is missing: <Name>' -TestCases @(
+        @{ Name = 'only the root is there'; Mounts = @('/'); Missing = @('embeddings', 'models') },
+        @{ Name = 'the root and the embeddings path are there'; Mounts = @('/', '/bulk/v1/embeddings'); Missing = @('models') },
+        @{ Name = 'the root is missing'; Mounts = @('/bulk/v1/models', '/bulk/v1/embeddings'); Missing = @('root') }
+    ) {
+        param($Name, $Mounts, $Missing)
+        Set-Paths $f
+        $f.State.ServeResponses.Enqueue((New-PathStatus $Mounts)); $f.State.ServeResponses.Enqueue((New-PathStatus))
+        Invoke-Install $f
+        $words = @{ root = $SetRoot; models = $SetModels; embeddings = $SetEmbeddings }
+        Get-ServeChanges $f | Should -Be @($Missing | ForEach-Object { $words[$_] })
+    }
+
+    It 'T3 refuses a port that holds something else and sets nothing: <Name>' -TestCases @(
+        @{ Name = 'a foreign mount beside ours'; Change = { param($h) $h['/other'] = @{ Proxy = 'http://127.0.0.1:3000' } } },
+        @{ Name = 'one of our paths with another target'; Change = { param($h) $h['/bulk/v1/models'] = @{ Proxy = 'http://127.0.0.1:8410/v1/embeddings' } } },
+        @{ Name = 'a path that serves a folder'; Change = { param($h) $h['/bulk/v1/models'] = @{ Path = 'C:\share' } } },
+        @{ Name = 'a path in other letters'; Change = { param($h) $value = $h['/bulk/v1/models']; $h.Remove('/bulk/v1/models'); $h['/Bulk/v1/models'] = $value } }
+    ) {
+        param($Name, $Change)
+        Set-Paths $f
+        $status = New-PathStatus
+        & $Change $status.Config.Web['wsopticon1.tail4cf2f3.ts.net:443'].Handlers
+        $f.State.ServeResponses.Enqueue($status)
+        { Invoke-Install $f } | Should -Throw '*Port 443 is already served by Tailscale Serve for something else*'
+        @(Get-ServeChanges $f).Count | Should -Be 0
+    }
+
+    It 'T4 changes nothing when all three are ours' {
+        Set-Paths $f
+        $f.State.ServeResponses.Enqueue((New-PathStatus))
+        $output = @(Invoke-Install $f)
+        ($output -join ' ') | Should -Match 'Tailscale Serve already publishes'
+        @(Get-ServeChanges $f).Count | Should -Be 0
+    }
+
+    It 'T5 throws when the status afterwards lacks a path' {
+        Set-Paths $f
+        Add-ServeResponse $f @{}; $f.State.ServeResponses.Enqueue((New-PathStatus @('/', '/bulk/v1/models')))
+        { Invoke-Install $f } | Should -Throw '*Tailscale Serve did not publish http://127.0.0.1:8410 on port 443.*'
+    }
+
+    It 'T6 turns off a port that is all or partly ours, and leaves a foreign one: <Name>' -TestCases @(
+        @{ Name = 'all ours'; Mounts = @('/', '/bulk/v1/models', '/bulk/v1/embeddings'); Foreign = $false; Off = 1 },
+        @{ Name = 'only the root'; Mounts = @('/'); Foreign = $false; Off = 1 },
+        @{ Name = 'only a path'; Mounts = @('/bulk/v1/models'); Foreign = $false; Off = 1 },
+        @{ Name = 'one foreign mount'; Mounts = @('/'); Foreign = $true; Off = 0 }
+    ) {
+        param($Name, $Mounts, $Foreign, $Off)
+        foreach ($uninstall in @($false, $true)) {
+            $case = New-ModelFixture (Join-Path $TestDrive ([guid]::NewGuid().ToString()))
+            Assert-InitialInstall $case; Set-Paths $case $uninstall
+            $status = New-PathStatus $Mounts
+            if ($Foreign) { $status.Config.Web['wsopticon1.tail4cf2f3.ts.net:443'].Handlers['/other'] = @{ Proxy = 'http://127.0.0.1:3000' } }
+            $case.State.ServeResponses.Enqueue($status); Add-ServeResponse $case @{}
+            Invoke-Install $case -Uninstall:$uninstall
+            @($case.State.Events | Where-Object { $_ -eq 'serve:off:443' }).Count | Should -Be $Off
+            @($case.State.Events | Where-Object { $_ -like 'serve:set:*' }).Count | Should -Be 0
+        }
+    }
+
+    It 'T7 runs the exact words for the root and for each path' {
+        Set-Paths $f; $dir = New-FakeTailscale $f
+        Set-FakeResponse $dir 1 '{}'
+        Set-FakeResponse $dir 5 ((New-PathStatus).Config | ConvertTo-Json -Depth 10 -Compress)
+        Invoke-Install $f
+        @((Get-FakeCalls $dir) | Where-Object { $_ -ne 'status --json --peers=false' }) | Should -Be @(
+            'serve status --json',
+            'serve --bg --yes --https=443 http://127.0.0.1:8410',
+            'serve --bg --yes --https=443 --set-path=/bulk/v1/embeddings http://127.0.0.1:8410/upstream/embed-bulk/v1/embeddings',
+            'serve --bg --yes --https=443 --set-path=/bulk/v1/models http://127.0.0.1:8410/v1/models',
+            'serve status --json')
+    }
+
+    It 'publishes the two bulk paths in the repository configuration' {
+        $real = Import-PowerShellDataFile (Join-Path (Split-Path $PSScriptRoot) 'config.psd1')
+        @($real.Publish.Paths.Keys | Sort-Object) | Should -Be @('/bulk/v1/embeddings', '/bulk/v1/models')
+        $real.Publish.Paths['/bulk/v1/models'] | Should -BeExactly '/v1/models'
+        $real.Publish.Paths['/bulk/v1/embeddings'] | Should -BeExactly '/upstream/embed-bulk/v1/embeddings'
+    }
     It 'P1 publishes only after a fresh install is complete' {
         Set-Publish $f $true
         Add-ServeResponse $f @{}

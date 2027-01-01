@@ -85,7 +85,14 @@ if (-not $ServeStatusAction) {
         @{ Installed = $true; Config = $serveConfig; DnsName = ([string] $node.Self.DNSName).TrimEnd('.') }
     }
 }
-if (-not $ServeSetAction) { $ServeSetAction = { param($port, $target) $null = Invoke-Tailscale @('serve', '--bg', '--yes', "--https=$port", $target) } }
+if (-not $ServeSetAction) {
+    $ServeSetAction = {
+        param($port, $path, $target)
+        $words = @('serve', '--bg', '--yes', "--https=$port")
+        if ($path -cne '/') { $words += "--set-path=$path" }
+        $null = Invoke-Tailscale ($words + $target)
+    }
+}
 if (-not $ServeOffAction) { $ServeOffAction = { param($port) $null = Invoke-Tailscale @('serve', '--yes', "--https=$port", 'off') } }
 
 function Get-ServeField($object, [string] $key) {
@@ -100,7 +107,8 @@ function Get-ServeKeys($object) {
     if ($object -is [Collections.IDictionary]) { return @($object.Keys) }
     @($object.PSObject.Properties.Name)
 }
-function Get-ServePortState($status, [int] $port, [string] $target) {
+# $wanted maps each mount path to its full target.
+function Get-ServePortState($status, [int] $port, [Collections.IDictionary] $wanted) {
     $cfg = $status.Config
     $tcp = Get-ServeField (Get-ServeField $cfg 'TCP') "$port"
     $web = Get-ServeField $cfg 'Web'
@@ -113,11 +121,22 @@ function Get-ServePortState($status, [int] $port, [string] $target) {
     if ((Get-ServeField $tcp 'HTTPS') -ne $true -or (Get-ServeField $tcp 'HTTP') -eq $true -or (Get-ServeField $tcp 'TCPForward')) { return 'other' }
     $handlers = Get-ServeField (Get-ServeField $web $hostKey) 'Handlers'
     $mounts = @(Get-ServeKeys $handlers)
-    if ($mounts.Count -ne 1 -or $mounts[0] -ne '/') { return 'other' }
-    $handler = Get-ServeField $handlers '/'
-    if ((Get-ServeField $handler 'Proxy') -cne $target -or (Get-ServeField $handler 'Path') -or (Get-ServeField $handler 'Text')) { return 'other' }
+    if ($mounts.Count -eq 0) { return 'other' }
+    foreach ($mount in $mounts) {
+        # Paths are told apart by their letters' case, which a PowerShell table's own lookup is not.
+        if (@($wanted.Keys) -cnotcontains $mount) { return 'other' }
+        $handler = Get-ServeField $handlers $mount
+        if ((Get-ServeField $handler 'Proxy') -cne $wanted[$mount] -or (Get-ServeField $handler 'Path') -or (Get-ServeField $handler 'Text')) { return 'other' }
+    }
     if ((Get-ServeField (Get-ServeField $cfg 'AllowFunnel') $hostKey) -eq $true) { return 'other' }
+    if ($mounts.Count -lt $wanted.Count) { return 'partial' }
     'ours'
+}
+function Get-ServeMounts($status, [int] $port) {
+    $web = Get-ServeField $status.Config 'Web'
+    foreach ($key in @(Get-ServeKeys $web | Where-Object { $_.EndsWith(":$port", [StringComparison]::OrdinalIgnoreCase) })) {
+        Get-ServeKeys (Get-ServeField (Get-ServeField $web $key) 'Handlers')
+    }
 }
 function Sync-Serve([switch] $ForUninstall) {
     $publish = Get-ServeField $config 'Publish'
@@ -125,6 +144,10 @@ function Sync-Serve([switch] $ForUninstall) {
     $portValue = Get-ServeField $publish 'HttpsPort'
     $port = if ($portValue) { [int] $portValue } else { 443 }
     $target = "http://127.0.0.1:$($config.ListenPort)"
+    # The root comes first, then the other paths in one order on every run.
+    $wanted = [ordered]@{ '/' = $target }
+    $paths = Get-ServeField $publish 'Paths'
+    foreach ($path in @(Get-ServeKeys $paths | Sort-Object)) { $wanted[$path] = $target + (Get-ServeField $paths $path) }
     try { $status = & $ServeStatusAction }
     catch {
         if ($ForUninstall) { "Warning: Tailscale Serve may still publish port $port; remove it with: tailscale serve --yes --https=$port off"; return }
@@ -135,13 +158,13 @@ function Sync-Serve([switch] $ForUninstall) {
         if ($enabled) { throw 'Tailscale is not installed; Publish.Enabled needs it.' }
         return
     }
-    $portState = Get-ServePortState $status $port $target
+    $portState = Get-ServePortState $status $port $wanted
     if ($ForUninstall) {
-        if ($portState -eq 'ours') {
+        if ($portState -in @('ours', 'partial')) {
             try {
                 & $ServeOffAction $port
                 $after = & $ServeStatusAction
-                if (-not $after.Installed -or (Get-ServePortState $after $port $target) -ne 'none') { throw "Tailscale Serve may still publish port $port." }
+                if (-not $after.Installed -or (Get-ServePortState $after $port $wanted) -ne 'none') { throw "Tailscale Serve may still publish port $port." }
             } catch { "Warning: Tailscale Serve may still publish port $port; remove it with: tailscale serve --yes --https=$port off" }
         }
         return
@@ -149,14 +172,15 @@ function Sync-Serve([switch] $ForUninstall) {
     if ($enabled) {
         if ($portState -eq 'ours') { "Tailscale Serve already publishes $target on port $port."; return }
         if ($portState -eq 'other') { throw "Port $port is already served by Tailscale Serve for something else; not changing it. Status: $($status.Config | ConvertTo-Json -Depth 20 -Compress)" }
-        & $ServeSetAction $port $target
+        $served = @(Get-ServeMounts $status $port)
+        foreach ($path in $wanted.Keys) { if ($served -cnotcontains $path) { & $ServeSetAction $port $path $wanted[$path] } }
         $after = & $ServeStatusAction
-        if (-not $after.Installed -or (Get-ServePortState $after $port $target) -ne 'ours') { throw "Tailscale Serve did not publish $target on port $port." }
+        if (-not $after.Installed -or (Get-ServePortState $after $port $wanted) -ne 'ours') { throw "Tailscale Serve did not publish $target on port $port." }
         "Published $target at https port $port."
-    } elseif ($portState -eq 'ours') {
+    } elseif ($portState -in @('ours', 'partial')) {
         & $ServeOffAction $port
         $after = & $ServeStatusAction
-        if (-not $after.Installed -or (Get-ServePortState $after $port $target) -ne 'none') { throw "Tailscale Serve may still publish port $port." }
+        if (-not $after.Installed -or (Get-ServePortState $after $port $wanted) -ne 'none') { throw "Tailscale Serve may still publish port $port." }
     }
 }
 
@@ -195,6 +219,7 @@ function Test-Role([string] $role) {
         'rerank' { $path = '/v1/rerank'; $body.query = 'Which port does the web server use?'; $body.documents = @('The cat sleeps on the sofa.', 'The web server listens on port 8080.') }
         'chat' { $path = '/v1/chat/completions'; $body.messages = @(@{ role = 'user'; content = 'Reply with the word ready.' }); $body.temperature = 0; $body.max_tokens = 60; $body.chat_template_kwargs = @{ enable_thinking = $false } }
     }
+    $result = $null
     try {
         $result = & $RoleCheckAction "http://127.0.0.1:$($config.ListenPort)$path" ($body | ConvertTo-Json -Depth 8 -Compress) ([int] $config.HealthCheckTimeout + 30)
         if ($result.StatusCode -ne 200) { throw 'HTTP status' }
@@ -219,7 +244,15 @@ function Test-Role([string] $role) {
                 if ([string]::IsNullOrWhiteSpace([string] $answer.choices[0].message.content)) { throw 'blank message' }
             }
         }
-    } catch { throw "The $role check failed." }
+    } catch {
+        $detail = "The $role check failed: $($_.Exception.Message)"
+        if ($result) {
+            $content = [string] $result.Content
+            $detail += ". Status $($result.StatusCode). Answer: $($content.Substring(0, [Math]::Min(200, $content.Length)))"
+        }
+        Write-Warning $detail
+        throw "The $role check failed."
+    }
 }
 function Invoke-ServiceCheck {
     param([string] $Name, [string] $BaseUrl, [int] $TimeoutSeconds, [scriptblock] $Wait, [switch] $Once)

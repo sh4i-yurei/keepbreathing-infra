@@ -1,0 +1,12 @@
+# Managed by Ansible (roles/engineserv). Edits here are overwritten.
+[Unit]
+Description=Start and wait for the Jev purge
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+TimeoutStartSec=900
+ExecStart=/usr/bin/systemctl --user --machine={{ engineserv_container_user }}@ start --wait jev-purge-run.service
+ExecStartPost=/usr/local/libexec/backup-success purge jev 259200
+Restart=on-failure
+RestartSec=300

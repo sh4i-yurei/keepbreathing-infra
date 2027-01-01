@@ -1,0 +1,213 @@
+---
+# Jev's own `purge` clears the text of records over 90 days old. This only runs it every day, and
+# through backup-success lets the hub warn when it has stopped working. With the switch turned off
+# later, what is here stays, because the records are still there.
+- name: Configure Jev's daily purge
+  when: engineserv_jev_enabled
+  block:
+    - name: Read Jev's workload account for the purge
+      ansible.builtin.getent:
+        database: passwd
+
+    - name: Record Jev's workload account for the purge
+      ansible.builtin.set_fact:
+        engineserv_jev_purge_account: "{{ ansible_facts.getent_passwd[engineserv_container_user] | default(none) }}"
+
+    - name: Write the purge's user service for the workload account
+      when: engineserv_jev_purge_account is not none
+      block:
+        - name: Make the purge's user unit folders
+          ansible.builtin.file:
+            path: "/home/{{ engineserv_container_user }}/{{ item }}"
+            state: directory
+            owner: "{{ engineserv_container_user }}"
+            group: "{{ engineserv_container_user }}"
+            mode: '0700'
+          become: true
+          loop:
+            - .config
+            - .config/systemd
+            - .config/systemd/user
+
+        - name: Read whether the purge's user unit folder exists
+          ansible.builtin.stat:
+            path: "/home/{{ engineserv_container_user }}/.config/systemd/user"
+          register: engineserv_jev_purge_directory
+          check_mode: false
+
+    - name: Write the purge's user service
+      ansible.builtin.template:
+        src: jev-purge-run.service.j2
+        dest: "/home/{{ engineserv_container_user }}/.config/systemd/user/jev-purge-run.service"
+        owner: "{{ engineserv_container_user }}"
+        group: "{{ engineserv_container_user }}"
+        mode: '0644'
+      become: true
+      register: engineserv_jev_purge_run_write
+      when:
+        - engineserv_jev_purge_account is not none
+        - not ansible_check_mode or engineserv_jev_purge_directory.stat.isdir | default(false)
+
+    - name: Predict the purge's user service when its folder is missing
+      ansible.builtin.debug:
+        msg: "Would write /home/{{ engineserv_container_user }}/.config/systemd/user/jev-purge-run.service"
+      changed_when: true
+      when: ansible_check_mode and engineserv_jev_purge_run_write is skipped
+
+    - name: Write the purge's system service
+      ansible.builtin.template:
+        src: jev-purge.service.j2
+        dest: /etc/systemd/system/jev-purge.service
+        owner: root
+        group: root
+        mode: '0644'
+      become: true
+      register: engineserv_jev_purge_service_write
+
+    - name: Write the purge's timer
+      ansible.builtin.template:
+        src: jev-purge.timer.j2
+        dest: /etc/systemd/system/jev-purge.timer
+        owner: root
+        group: root
+        mode: '0644'
+      become: true
+      register: engineserv_jev_purge_timer_write
+
+    # A unit can be stale without a write by this run: an earlier run broke off before its reload.
+    - name: Read whether the purge's user service needs a reload
+      ansible.builtin.command:
+        argv: [systemctl, --user, show, -p, NeedDaemonReload, --value, jev-purge-run.service]
+      become: true
+      become_user: "{{ engineserv_container_user }}"
+      environment:
+        XDG_RUNTIME_DIR: "/run/user/{{ engineserv_jev_purge_account[1] }}"
+      register: engineserv_jev_purge_run_reload
+      check_mode: false
+      changed_when: false
+      failed_when: false
+      when: engineserv_jev_purge_account is not none
+
+    - name: Read whether the purge's system units need a reload
+      ansible.builtin.command:
+        argv: [systemctl, show, -p, NeedDaemonReload, --value, jev-purge.service, jev-purge.timer]
+      become: true
+      register: engineserv_jev_purge_system_reload
+      check_mode: false
+      changed_when: false
+      failed_when: false
+
+    - name: Reload the account's systemd for the purge
+      ansible.builtin.systemd_service:
+        scope: user
+        daemon_reload: true
+      become: true
+      become_user: "{{ engineserv_container_user }}"
+      environment:
+        XDG_RUNTIME_DIR: "/run/user/{{ engineserv_jev_purge_account[1] }}"
+      when: >-
+        not ansible_check_mode and
+        (engineserv_jev_purge_run_write is changed or 'yes' in engineserv_jev_purge_run_reload.stdout_lines)
+
+    - name: Reload systemd for the purge
+      ansible.builtin.systemd_service:
+        daemon_reload: true
+      become: true
+      when: >-
+        not ansible_check_mode and
+        (engineserv_jev_purge_service_write is changed or engineserv_jev_purge_timer_write is changed
+         or 'yes' in engineserv_jev_purge_system_reload.stdout_lines)
+
+    - name: Read the purge's recorded success
+      ansible.builtin.command:
+        argv: [/usr/local/libexec/backup-success, --read, purge, jev]
+      become: true
+      register: engineserv_jev_purge_record
+      check_mode: false
+      changed_when: false
+      failed_when: false
+
+    - name: Read when the purge's files were written
+      ansible.builtin.command:
+        argv:
+          - stat
+          - -c
+          - '%Y'
+          - "/home/{{ engineserv_container_user }}/.config/systemd/user/jev-purge-run.service"
+          - /etc/systemd/system/jev-purge.service
+          - /etc/systemd/system/jev-purge.timer
+      become: true
+      register: engineserv_jev_purge_written
+      check_mode: false
+      changed_when: false
+      failed_when: false
+
+    # A file newer than the last success was never used well, so a purge that failed after a change
+    # is still owed at the next run. A dry run counts a file it would write as newer.
+    - name: Record whether the purge is owed
+      ansible.builtin.set_fact:
+        engineserv_jev_purge_owed: >-
+          {{ engineserv_jev_purge_record.rc != 0
+             or engineserv_jev_purge_record.stdout | int
+                < (engineserv_jev_purge_written.stdout_lines + ['0']) | map('int') | max
+             or (ansible_check_mode
+                 and (engineserv_jev_purge_run_write is skipped or engineserv_jev_purge_run_write is changed
+                      or engineserv_jev_purge_service_write is changed
+                      or engineserv_jev_purge_timer_write is changed)) }}
+
+    # A dry run can't ask systemd about a timer file that it has only said it would write.
+    - name: Enable and start the purge's timer
+      ansible.builtin.systemd_service:
+        name: jev-purge.timer
+        enabled: true
+        state: started
+      become: true
+      when: not ansible_check_mode or engineserv_jev_purge_timer_write is not changed
+
+    - name: Predict the purge
+      ansible.builtin.debug:
+        msg: Would run jev-purge.service once
+      changed_when: true
+      when: ansible_check_mode and engineserv_jev_purge_owed
+
+    - name: Read the purge's previous start
+      ansible.builtin.command:
+        argv: [systemctl, show, -p, ExecMainStartTimestampMonotonic, --value, jev-purge.service]
+      become: true
+      register: engineserv_jev_purge_before
+      changed_when: false
+      when: not ansible_check_mode and engineserv_jev_purge_owed
+
+    - name: Start the purge
+      ansible.builtin.command:
+        argv: [systemctl, restart, --no-block, jev-purge.service]
+      become: true
+      changed_when: true
+      when: not ansible_check_mode and engineserv_jev_purge_owed
+
+    # Only this very start counts: the state of the one before says nothing about the new files.
+    - name: Require this purge to succeed
+      when: not ansible_check_mode and engineserv_jev_purge_owed
+      block:
+        - name: Wait for this purge to finish well
+          ansible.builtin.command:
+            argv:
+              - systemctl
+              - show
+              - -p
+              - ActiveState,Result,ExecMainStartTimestampMonotonic
+              - jev-purge.service
+          register: engineserv_jev_purge_wait
+          changed_when: false
+          until: >-
+            'ActiveState=inactive' in engineserv_jev_purge_wait.stdout_lines
+            and 'Result=success' in engineserv_jev_purge_wait.stdout_lines
+            and (engineserv_jev_purge_wait.stdout_lines
+                 | select('match', '^ExecMainStartTimestampMonotonic=') | first
+                 | default('=0')).split('=')[1] not in ['0', engineserv_jev_purge_before.stdout]
+          retries: "{{ ((engineserv_jev_purge_seconds | int + 1) // 2) | int }}"
+          delay: 2
+      rescue:
+        - name: Report that the purge did not succeed
+          ansible.builtin.fail:
+            msg: "engineserv: the purge did not succeed; see journalctl -u jev-purge.service"

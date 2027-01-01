@@ -1,0 +1,10 @@
+# Managed by Ansible (roles/engineserv). Edits here are overwritten.
+[Unit]
+Description=Clear the text of old Jev records daily
+
+[Timer]
+OnCalendar=*-*-* 04:20:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

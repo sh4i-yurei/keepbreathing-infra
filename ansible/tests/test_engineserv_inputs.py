@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import tempfile
 
 import pytest
 
@@ -92,7 +93,12 @@ def run(
     vars_file = tmp_path / "vars.json"
     vars_file.write_text(json.dumps(variables))
     env = {key: os.environ[key] for key in ("PATH", "HOME")}
-    env.update(ANSIBLE_CONFIG=str(ANSIBLE / "ansible.cfg"), ANSIBLE_NOCOLOR="1")
+    env.update(
+        ANSIBLE_CONFIG=str(ANSIBLE / "ansible.cfg"),
+        ANSIBLE_NOCOLOR="1",
+        ANSIBLE_LOCAL_TEMP=tempfile.gettempdir(),
+        ANSIBLE_REMOTE_TEMP=tempfile.gettempdir(),
+    )
     return subprocess.run(
         ["ansible-playbook", "-i", "localhost,", str(playbook), "-e", f"@{vars_file}"],
         cwd=ANSIBLE,
@@ -110,9 +116,7 @@ VERIFIER = (
     "Nqd3cJNIKRalIW8KFbHD92piwCdOm7P2/o9bv0orVNs="
 )
 VERIFIERS = {name: VERIFIER for name in LOGINS}
-NAMES_MESSAGE = (
-    "engineserv: engineserv_jev_verifiers must name exactly jev_migrate, jev_runtime and jev_read"
-)
+NAMES_MESSAGE = "engineserv: engineserv_jev_verifiers must name exactly jev_migrate, jev_runtime and jev_read"
 
 
 def jev(tmp_path: Path, variables: dict[str, object]) -> tuple[int, str]:
@@ -216,6 +220,41 @@ def test_the_switch_is_a_boolean(tmp_path: Path) -> None:
     code, output = jev(tmp_path, {"engineserv_jev_enabled": "yes"})
     assert code == 2, output
     assert "engineserv: engineserv_jev_enabled is not true or false" in output
+
+
+@pytest.mark.parametrize(
+    "image",
+    [
+        "ghcr.io/sh4i-yurei/jev-decision-layer:latest",
+        "ghcr.io/sh4i-yurei/jev-decision-layer@sha256:" + "a" * 63,
+        "ghcr.io/sh4i-yurei/jev-decision-layer@sha256:" + "a" * 65,
+    ],
+)
+def test_jev_image_requires_a_full_digest_when_enabled(
+    tmp_path: Path, image: str
+) -> None:
+    code, output = jev(
+        tmp_path,
+        {
+            "engineserv_jev_enabled": True,
+            "engineserv_jev_verifiers": VERIFIERS,
+            "engineserv_jev_image": image,
+        },
+    )
+    assert code == 2, output
+    assert "engineserv: engineserv_jev_image is not pinned by digest" in output
+    code, output = jev(
+        tmp_path, {"engineserv_jev_enabled": False, "engineserv_jev_image": image}
+    )
+    assert code == 0, output
+
+
+def test_jev_image_default_is_the_agreed_digest() -> None:
+    defaults = (ANSIBLE / "roles/engineserv/defaults/main.yml").read_text()
+    assert (
+        "engineserv_jev_image: ghcr.io/sh4i-yurei/jev-decision-layer@sha256:02e253b2c28607251e1406a3069622d0aa7ebafd36867ce5c1aff206c648a6d9\n"
+        in defaults
+    )
 
 
 @pytest.mark.parametrize(

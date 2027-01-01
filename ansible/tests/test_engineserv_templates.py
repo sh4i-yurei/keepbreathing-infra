@@ -1,9 +1,11 @@
 """Render the PostgreSQL and pod Quadlet templates through Ansible."""
 
 import json
+import hashlib
 import os
 from pathlib import Path
 import subprocess
+import tempfile
 
 
 ANSIBLE = Path(__file__).resolve().parents[1]
@@ -11,7 +13,9 @@ TEMPLATES = ANSIBLE / "roles" / "engineserv" / "templates"
 IMAGE = "docker.io/pgvector/pgvector@sha256:4bdc16048580b56345bca441bffe8d9b45dd2f5d76963808c853df1661df6e00"
 
 
-def render(tmp_path: Path, filename: str, jev: bool = False) -> str:
+def render(
+    tmp_path: Path, filename: str, jev: bool = False, image: str | None = None
+) -> str:
     output = tmp_path / filename.removesuffix(".j2")
     playbook = tmp_path / "render.yml"
     playbook.write_text(
@@ -26,18 +30,26 @@ def render(tmp_path: Path, filename: str, jev: bool = False) -> str:
         "        dest: " + str(output) + "\n"
     )
     env = {key: os.environ[key] for key in ("PATH", "HOME")}
-    env.update(ANSIBLE_CONFIG=str(ANSIBLE / "ansible.cfg"), ANSIBLE_NOCOLOR="1")
+    env.update(
+        ANSIBLE_CONFIG=str(ANSIBLE / "ansible.cfg"),
+        ANSIBLE_NOCOLOR="1",
+        ANSIBLE_LOCAL_TEMP=tempfile.gettempdir(),
+        ANSIBLE_REMOTE_TEMP=tempfile.gettempdir(),
+    )
+    arguments = [
+        "ansible-playbook",
+        "-i",
+        "localhost,",
+        str(playbook),
+        "-e",
+        "engineserv_container_user=pgtest",
+        "-e",
+        json.dumps({"engineserv_jev_enabled": jev}),
+    ]
+    if image is not None:
+        arguments.extend(["-e", json.dumps({"engineserv_jev_image": image})])
     result = subprocess.run(
-        [
-            "ansible-playbook",
-            "-i",
-            "localhost,",
-            str(playbook),
-            "-e",
-            "engineserv_container_user=pgtest",
-            "-e",
-            json.dumps({"engineserv_jev_enabled": jev}),
-        ],
+        arguments,
         cwd=ANSIBLE,
         env=env,
         capture_output=True,
@@ -150,4 +162,69 @@ def test_the_switch_on_adds_the_jev_rules_map_and_mount(tmp_path: Path) -> None:
             EXEC_OFF, EXEC_OFF + " -c ident_file=/etc/postgresql/pg_ident.conf"
         )
     )
-    assert render(tmp_path, "engineserv.pod.j2", jev=True) == POD_OFF
+    assert render(tmp_path, "engineserv.pod.j2", jev=True) == POD_OFF.replace(
+        "PodName=engineserv\n", "PodName=engineserv\nPublishPort=127.0.0.1:8470:8470\n"
+    )
+
+
+def test_jev_port_is_the_only_pod_change(tmp_path: Path) -> None:
+    assert render(tmp_path, "engineserv.pod.j2") == POD_OFF
+    assert render(tmp_path, "engineserv.pod.j2", jev=True) == POD_OFF.replace(
+        "PodName=engineserv\n", "PodName=engineserv\nPublishPort=127.0.0.1:8470:8470\n"
+    )
+
+
+def test_jev_quadlet_whole_file_and_config_label(tmp_path: Path) -> None:
+    image = "ghcr.io/sh4i-yurei/jev-decision-layer@sha256:02e253b2c28607251e1406a3069622d0aa7ebafd36867ce5c1aff206c648a6d9"
+    body = (
+        HEADER
+        + f"""[Unit]
+Description=Jev server
+After=engineserv-postgres.service
+Wants=engineserv-postgres.service
+StartLimitIntervalSec=0
+
+[Container]
+ContainerName=jev
+Image={image}
+Pod=engineserv.pod
+LogDriver=journald
+RunInit=true
+ReadOnly=true
+Tmpfs=/tmp
+DropCapability=all
+NoNewPrivileges=true
+Volume=/run/openbao-files/jev:/secrets:ro
+Environment=PGHOST=127.0.0.1 PGDATABASE=jev PGUSER=jev_runtime PGPASSFILE=/secrets/pgpass
+Environment=TYPESAFE_API_KEY_FILE=/secrets/typesafe-api-key JEV_HOST=jev.tail4cf2f3.ts.net JEV_PORT=8470
+StopTimeout=30
+
+[Service]
+ExecStartPre=/usr/bin/podman run --rm --replace --name jev-migrate --pod engineserv --init --read-only --tmpfs /tmp --cap-drop all --security-opt no-new-privileges --env PGHOST=127.0.0.1 --env PGDATABASE=jev --env PGPASSFILE=/secrets/pgpass --env PGUSER=jev_migrate --env "PGOPTIONS=-c lock_timeout=10s -c statement_timeout=5min" --volume /run/openbao-files/jev-migrate:/secrets:ro {image} migrate
+ExecStopPost=-/usr/bin/podman rm -f --ignore jev-migrate
+Restart=always
+RestartSec=10
+TimeoutStartSec=360
+
+[Install]
+WantedBy=default.target
+"""
+    )
+    label = (
+        "Label=engineserv.jev.config="
+        + hashlib.sha256(body.encode()).hexdigest()
+        + "\n"
+    )
+    expected = body.replace("StopTimeout=30\n", "StopTimeout=30\n" + label)
+    assert render(tmp_path, "jev.container.j2", jev=True) == expected
+    other_image = image.replace("02e253b2", "12e253b2")
+    other_body = body.replace(image, other_image)
+    other_label = (
+        "Label=engineserv.jev.config="
+        + hashlib.sha256(other_body.encode()).hexdigest()
+        + "\n"
+    )
+    assert render(
+        tmp_path, "jev.container.j2", jev=True, image=other_image
+    ) == other_body.replace("StopTimeout=30\n", "StopTimeout=30\n" + other_label)
+    assert other_label != label

@@ -237,6 +237,17 @@ def test_jev_tasks_follow_their_postgresql_tasks() -> None:
         assert following == f"engineserv : {first}"
 
 
+def test_jev_server_and_check_follow_database_check() -> None:
+    listed = run("ansible-playbook", "playbooks/engineserv.yml", "--list-tasks")
+    assert listed.returncode == 0, listed.stdout + listed.stderr
+    tasks = play_tasks(listed.stdout, "EngineServ")
+    before = tasks.index("engineserv : Require Jev's access files to be readable")
+    server = tasks.index("engineserv : Read Jev's workload account")
+    verify = tasks.index("engineserv : Wait for Jev's health")
+    assert before < server < verify
+    assert tasks[verify - 1] == "engineserv : Start or restart Jev's service"
+
+
 def test_uuid_must_end_at_last_hex_digit(tmp_path: Path) -> None:
     play = tmp_path / "uuid.yml"
     play.write_text(

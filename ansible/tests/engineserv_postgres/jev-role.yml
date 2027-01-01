@@ -1,0 +1,19 @@
+---
+- name: Configure EngineServ and Jev
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  environment:
+    PATH: "{{ lookup('ansible.builtin.env', 'FAKE_TAILSCALE_BIN') }}:{{ lookup('ansible.builtin.env', 'PATH') }}"
+    FAKE_TAILSCALE_STATUS: "{{ lookup('ansible.builtin.env', 'FAKE_TAILSCALE_STATUS') }}"
+    FAKE_TAILSCALE_CALLS: "{{ lookup('ansible.builtin.env', 'FAKE_TAILSCALE_CALLS') }}"
+    FAKE_TAILSCALE_STATIC: "{{ lookup('ansible.builtin.env', 'FAKE_TAILSCALE_STATIC') }}"
+  tasks:
+    - ansible.builtin.import_role: {name: engineserv, tasks_from: inputs}
+    - ansible.builtin.import_role: {name: engineserv, tasks_from: jev-inputs}
+    - ansible.builtin.import_role: {name: engineserv, tasks_from: postgres}
+    - ansible.builtin.import_role: {name: engineserv, tasks_from: jev-database}
+    - ansible.builtin.import_role: {name: engineserv, tasks_from: postgres-verify}
+    - ansible.builtin.import_role: {name: engineserv, tasks_from: jev-database-verify}
+    - ansible.builtin.import_role: {name: engineserv, tasks_from: jev-server}
+    - ansible.builtin.import_role: {name: engineserv, tasks_from: jev-server-verify}

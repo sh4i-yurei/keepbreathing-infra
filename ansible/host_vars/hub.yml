@@ -22,7 +22,7 @@ hub_ticket_receiver_password: "{{ lookup('vault_secret', 'ticket receiver (hub)'
 hub_ticket_receiver_port: "{{ ticket_band_receiver_port }}"
 openbao_port: 8200
 openbao_self_address: "100.95.89.6"
-openbao_approles:
+hub_openbao_approles:
   - name: restore-check
     files: false
   - name: openbao-snapshot
@@ -34,6 +34,17 @@ openbao_approles:
     account: "{{ ticket_band_user }}"
   - name: grafana
     account: "{{ hub_container_user }}"
+hub_jev_openbao_approles:
+  - name: jev
+    files: false
+    bound_cidrs: ['100.107.182.46/32', 'fd7a:115c:a1e0::1331:b62f/128']
+  - name: jev-migrate
+    files: false
+    bound_cidrs: ['100.107.182.46/32', 'fd7a:115c:a1e0::1331:b62f/128']
+  - name: jev-read
+    files: false
+    bound_cidrs: ['100.107.182.46/32', 'fd7a:115c:a1e0::1331:b62f/128']
+openbao_approles: "{{ hub_openbao_approles + hub_jev_openbao_approles if hostvars['engineserv'].engineserv_jev_enabled else hub_openbao_approles }}"
 openbao_approle_bound_cidrs:
   - "100.95.89.6/32"
   - "fd7a:115c:a1e0::6e31:5907/128"

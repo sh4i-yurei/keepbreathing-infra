@@ -1,0 +1,4 @@
+d /run/openbao-files 0755 root root -
+{% for set in openbao_files_sets %}
+d /run/openbao-files/{{ set.approle }} 0755 root root -
+{% endfor %}

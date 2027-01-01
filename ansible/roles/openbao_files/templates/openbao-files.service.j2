@@ -1,0 +1,17 @@
+[Unit]
+Description=Fetch {{ openbao_files_set.approle }} values from OpenBao
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+LoadCredentialEncrypted={{ openbao_files_set.approle }}-role-id
+LoadCredentialEncrypted={{ openbao_files_set.approle }}-secret-id
+ExecStart=/usr/local/libexec/openbao-files fetch /etc/openbao-files/{{ openbao_files_set.approle }}.json
+Restart=on-failure
+RestartSec=30
+TimeoutStartSec=60
+
+[Install]
+WantedBy=multi-user.target

@@ -44,5 +44,5 @@
     HealthCheckTimeout = 900
     ListenPort = 8410
     StartPort = 5800
-    Publish = @{ Enabled = $true; HttpsPort = 443 }
+    Publish = @{ Enabled = $true; HttpsPort = 443; Paths = @{ '/bulk/v1/models' = '/v1/models'; '/bulk/v1/embeddings' = '/upstream/embed-bulk/v1/embeddings' } }
 }

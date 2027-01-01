@@ -1,0 +1,9 @@
+# Managed by Ansible (roles/engineserv). Edits here are overwritten.
+[Unit]
+Description=Clear the text of old Jev records
+
+[Service]
+Type=oneshot
+TimeoutStartSec=600
+ExecStart=/usr/bin/podman run --rm --replace --name jev-purge --pod engineserv --init --read-only --tmpfs /tmp --cap-drop all --security-opt no-new-privileges --env PGHOST=127.0.0.1 --env PGDATABASE=jev --env PGUSER=jev_migrate --env PGPASSFILE=/secrets/pgpass --env "PGOPTIONS=-c lock_timeout=10s -c statement_timeout=5min" --volume /run/openbao-files/jev-migrate:/secrets:ro {{ engineserv_jev_image }} purge
+ExecStopPost=/usr/bin/podman rm --force --ignore --time 0 jev-purge

@@ -10,6 +10,10 @@ if id -u pgcheck >/dev/null 2>&1; then fail 'pgcheck already exists'; fi
 if [[ -e /srv/pgtest-data || -L /srv/pgtest-data ]]; then fail '/srv/pgtest-data already exists'; fi
 if [[ -e /run/openbao-files || -L /run/openbao-files ]]; then fail '/run/openbao-files already exists'; fi
 if [[ -n $(ss -ltnH 'sport = :8470') ]]; then fail 'port 8470 already has a listener'; fi
+writer=/usr/local/libexec/backup-success
+for path in /etc/systemd/system/jev-purge.service /etc/systemd/system/jev-purge.timer "$writer"; do
+  if [[ -e $path || -L $path ]]; then fail "$path already exists"; fi
+done
 
 work=$(mktemp -d -t engineserv-postgres.XXXXXXXX)
 chmod 0755 "$work"
@@ -38,6 +42,18 @@ undo_add 'stop driver-created held connection' undo_held
 undo_held() { if [[ -n $held_pid ]]; then kill "$held_pid" 2>/dev/null || true; wait "$held_pid" 2>/dev/null || true; fi; }
 undo_add 'remove driver-created Jev secret files' undo_jev_files
 undo_jev_files() { if [[ -d /run/openbao-files ]]; then rm -rf /run/openbao-files; fi; }
+created_libexec=false
+undo_add 'remove driver-created purge units and success writer' undo_purge
+undo_purge() {
+  local unit=/etc/systemd/system/jev-purge
+  if [[ -e $unit.timer ]]; then systemctl disable --now jev-purge.timer >/dev/null 2>&1; fi
+  if [[ -e $unit.service ]]; then systemctl stop jev-purge.service; fi
+  rm -rf -- "$unit.service" "$unit.timer" "$unit.service.d" /var/lib/systemd/timers/stamp-jev-purge.timer
+  rm -f -- "$writer"
+  if $created_libexec; then rmdir /usr/local/libexec; fi
+  systemctl daemon-reload
+  systemctl reset-failed jev-purge.service >/dev/null 2>&1 || true
+}
 undo_install
 runner_save_environment
 
@@ -487,6 +503,30 @@ expect_recap "$work/jev-off.log" 'changed=0.*failed=0' 'a run with the switch of
 if as_user podman image exists ghcr.io/sh4i-yurei/jev-decision-layer@sha256:02e253b2c28607251e1406a3069622d0aa7ebafd36867ce5c1aff206c648a6d9; then fail 'Jev image was pulled with the switch off'; fi
 printf 'PASS 35 the switch off changes nothing\n'
 
+# The purge's records go into a scratch folder through the real writer.
+records=$work/records
+record=$records/backup-purge-jev.prom
+mkdir -m 0755 "$records"
+if [[ ! -d /usr/local/libexec ]]; then
+  mkdir /usr/local/libexec
+  created_libexec=true
+fi
+purge_play() {
+  local log=$1 account=$2
+  shift 2
+  play jev-purge-role "$log" "$account" -e "node_exporter_textfile_directory=$records" "$@"
+}
+no_purge() {
+  [[ ! -e /etc/systemd/system/jev-purge.service && ! -e /etc/systemd/system/jev-purge.timer ]] || fail "$1: a system unit of the purge is there"
+  [[ ! -e /home/pgtest/.config/systemd/user/jev-purge-run.service ]] || fail "$1: the purge's user unit is there"
+  [[ ! -e $record ]] || fail "$1: a purge is recorded"
+}
+
+# Purge D8: with the switch off nothing of the purge is made.
+purge_play "$work/purge-off.log" pgtest -e "@$work/jev-off.json" || fail 'a purge run with the switch off failed'
+no_purge 'switch off'
+printf 'PASS 64 the switch off makes no purge\n'
+
 # D6a: a dry run with the switch on, for an account that does not exist yet.
 play role "$work/jev-check-fresh.log" pgcheck --check -e "@$jev_on" || fail 'fresh check-mode rehearsal with Jev failed'
 expect_would "$work/jev-check-fresh.log" \
@@ -918,4 +958,186 @@ for log in "${play_logs[@]}" "$work/jev-inspect.json" "$work/jev-postgres-inspec
   if grep -Fq -f "$jev_secrets" "$log"; then fail "a Jev secret is in $log"; fi
 done
 printf 'PASS 63 Jev secrets absent from logs and process state\n'
+
+# The daily purge. Each unit file is read back from where the role put it.
+purge_service=/etc/systemd/system/jev-purge.service
+run_unit=/home/pgtest/.config/systemd/user/jev-purge-run.service
+recorded() { sed -n 's/^backup_last_success_timestamp_seconds{stage="purge",target="jev"} //p' "$record"; }
+limit() { sed -n 's/^backup_max_age_seconds{stage="purge",target="jev"} //p' "$record"; }
+purge_started() { systemctl show -p ExecMainStartTimestampMonotonic --value jev-purge.service; }
+timer_is_on() {
+  [[ $(systemctl is-enabled jev-purge.timer) == enabled && $(systemctl is-active jev-purge.timer) == active ]]
+}
+# End a purge that is waiting for its next try.
+purge_quiet() { systemctl stop jev-purge.service; systemctl reset-failed jev-purge.service 2>/dev/null || true; }
+purge_ran() {
+  local log=$1
+  purge_play "$log" pgtest -e "@$jev_new" || { tail -n 60 "$log" >&2; fail "the purge run failed: $log"; }
+}
+would_purge() { grep -Fq '"msg": "Would run jev-purge.service once"' "$1"; }
+
+# Purge D7: a dry run without the account names the purge and changes nothing.
+purge_play "$work/purge-check-fresh.log" pgcheck --check -e "@$jev_new" || fail 'fresh purge dry run failed'
+would_purge "$work/purge-check-fresh.log" || fail 'the fresh dry run did not name the purge'
+if id pgcheck >/dev/null 2>&1 || [[ -e /home/pgcheck ]]; then fail 'the fresh purge dry run made the account'; fi
+no_purge 'dry run'
+
+# Purge D1: the first run leaves a timer for 04:20 and a record made by a real purge.
+first_start=$(date +%s)
+purge_ran "$work/purge-first.log"
+timer_is_on || fail 'the purge timer is not enabled and active'
+[[ $(systemctl show -p NextElapseUSecRealtime --value jev-purge.timer) == *' 04:20:00 '* ]] || fail 'the next purge is not at 04:20'
+(( $(recorded) >= first_start && $(recorded) <= $(date +%s) )) || fail 'the recorded time is not from this run'
+[[ $(limit) == 259200 ]] || fail 'the recorded limit differs'
+printf 'PASS 65 the first run purges and records it\n'
+
+# Purge D2.
+before=$(purge_started),$(recorded)
+purge_ran "$work/purge-second.log"
+expect_recap "$work/purge-second.log" 'changed=0.*failed=0' 'the second purge run changed'
+[[ $(purge_started),$(recorded) == "$before" ]] || fail 'the second run purged'
+printf 'PASS 66 a second run runs no purge\n'
+purge_play "$work/purge-check-finished.log" pgtest --check -e "@$jev_new" || fail 'finished purge dry run failed'
+if would_purge "$work/purge-check-finished.log"; then fail 'the dry run of a finished setup named the purge'; fi
+expect_recap "$work/purge-check-finished.log" 'changed=0.*failed=0' 'the finished purge dry run predicted a change'
+printf 'PASS 67 a dry run names the purge only when it is owed\n'
+
+# Purge D3: only the record past 90 days loses its text.
+jev_sql "INSERT INTO records (received_at, caller, outcome, body, raw_reply, error) VALUES
+  (now() - interval '91 days', 'purge-old', 'error', 'old body', 'old reply', 'made up'),
+  (now() - interval '89 days', 'purge-new', 'error', 'new body', 'new reply', 'made up');" >"$work/purge-rows.log"
+before=$(recorded)
+sleep 1
+systemctl start jev-purge.service || fail 'the purge failed'
+[[ $(jev_sql "SELECT string_agg(caller || ':' || coalesce(body, '-') || ':' || coalesce(raw_reply, '-'), ',' ORDER BY caller) FROM records WHERE caller LIKE 'purge-%';") == 'purge-new:new body:new reply,purge-old:-:-' ]] || fail 'the purge cleared the wrong records'
+(( $(recorded) > before )) || fail 'the recorded time is not newer'
+printf 'PASS 68 only the old record loses its text\n'
+
+# Purge D4: a failed purge is not recorded.
+right_pgpass=$(cat /run/openbao-files/jev-migrate/pgpass)
+set_migrate_pgpass() {
+  rm -f /run/openbao-files/jev-migrate/pgpass
+  printf '%s\n' "$1" >/run/openbao-files/jev-migrate/pgpass
+  chown "$((subuid + 10000))" /run/openbao-files/jev-migrate/pgpass
+  chmod 0400 /run/openbao-files/jev-migrate/pgpass
+}
+wrong_pgpass='127.0.0.1:5432:jev:jev_migrate:wrong'
+set_migrate_pgpass "$wrong_pgpass"
+before=$(recorded)
+sleep 1
+if systemctl start jev-purge.service; then fail 'a purge with a wrong password succeeded'; fi
+[[ $(recorded) == "$before" ]] || fail 'a failed purge was recorded'
+purge_quiet
+set_migrate_pgpass "$right_pgpass"
+printf 'PASS 69 a failed purge is not recorded\n'
+
+# Purge D5: changed files, from a copy of the project with other templates. Its purge runs podman
+# through a stand-in that writes its arguments into the unit's journal.
+printf '#!/bin/sh\nprintf "%%s " "$@"\nprintf "\\n"\nexec /usr/bin/podman "$@"\n' >"$work/bin/podman-stand-in"
+chmod 0755 "$work/bin/podman-stand-in"
+cp -a . "$work/copy"
+copy_templates=$work/copy/roles/engineserv/templates
+sed -i "s|/usr/bin/podman run |$work/bin/podman-stand-in run |; s/statement_timeout=5min/statement_timeout=4min/" "$copy_templates/jev-purge-run.service.j2"
+copy_ran() {
+  local status=0
+  pushd "$work/copy" >/dev/null
+  purge_play "$1" pgtest -e "@$jev_new" "${@:2}" || status=$?
+  popd >/dev/null
+  return "$status"
+}
+# Exactly one purge container since a time, and it had the given setting.
+one_run_with() {
+  local runs
+  journalctl --sync
+  runs=$(journalctl --no-pager -o cat "_UID=$(id -u pgtest)" _SYSTEMD_USER_UNIT=jev-purge-run.service --since "@$1" | grep -F -- '--name jev-purge ' || true)
+  [[ -n $runs && $runs != *$'\n'* && $runs == *"statement_timeout=$2 "* ]] || fail "not one purge with statement_timeout=$2: $runs"
+}
+sleep 1
+since=$(date +%s)
+copy_ran "$work/purge-changed.log" || fail 'the changed purge run failed'
+grep -Fq 'statement_timeout=4min' "$run_unit" || fail 'the changed file was not written'
+one_run_with "$since" 4min
+(( $(recorded) >= since )) || fail 'the changed purge was not recorded'
+
+sed -i 's/statement_timeout=4min/statement_timeout=3min/' "$copy_templates/jev-purge-run.service.j2"
+set_migrate_pgpass "$wrong_pgpass"
+before=$(recorded)
+message='engineserv: the purge did not succeed; see journalctl -u jev-purge.service'
+sleep 1
+for attempt in first second; do
+  if copy_ran "$work/purge-wrong-$attempt.log" -e engineserv_jev_purge_seconds=20; then fail "the $attempt run with a wrong password succeeded"; fi
+  expect_failure "$work/purge-wrong-$attempt.log" "$message"
+done
+grep -Fq 'statement_timeout=3min' "$run_unit" || fail 'the failing run did not write the file'
+[[ $(recorded) == "$before" ]] || fail 'a failed purge was recorded after a change'
+purge_quiet
+set_migrate_pgpass "$right_pgpass"
+copy_ran "$work/purge-owed.log" || fail 'the owed purge did not run'
+(( $(recorded) > before )) || fail 'the owed purge was not recorded'
+
+sed -i 's/ 259200$/ 345600/' "$copy_templates/jev-purge.service.j2"
+sleep 1
+copy_ran "$work/purge-limit.log" || fail 'the run with another limit failed'
+[[ $(limit) == 345600 ]] || fail "the record does not show the new limit: $(limit)"
+
+cp "$run_unit" "$work/right-run.service"
+sed -i 's/statement_timeout=3min/statement_timeout=1min/' "$run_unit"
+as_user systemctl --user daemon-reload
+sleep 1
+cp "$work/right-run.service" "$run_unit"
+written=$(stat -c %y "$run_unit")
+since=$(date +%s)
+copy_ran "$work/purge-broken-off.log" || fail 'the run after a broken-off one failed'
+[[ $(stat -c %y "$run_unit") == "$written" ]] || fail 'the right file was written again'
+one_run_with "$since" 3min
+printf 'PASS 70 a changed purge runs once with its new setting\n'
+sleep 1
+purge_ran "$work/purge-restored.log"
+grep -Fq 'statement_timeout=5min' "$run_unit" || fail "the role's own file was not restored"
+
+# Purge D6.
+systemctl disable --now jev-purge.timer >"$work/timer-disable.log" 2>&1
+purge_ran "$work/purge-disabled.log"
+timer_is_on || fail 'the disabled timer was not enabled and started'
+rm "$record"
+before=$(purge_started)
+sleep 1
+purge_ran "$work/purge-no-record.log"
+[[ -f $record && $(purge_started) != "$before" ]] || fail 'a missing record was not written by a new purge'
+printf 'PASS 71 the timer and the record are put back\n'
+
+# Purge D10: as after a boot, PostgreSQL is not there yet.
+mkdir "$purge_service.d"
+printf '[Service]\nRestartSec=2\n' >"$purge_service.d/driver.conf"
+systemctl daemon-reload
+as_user systemctl --user stop engineserv-postgres.service
+before=$(recorded)
+sleep 1
+systemctl start --no-block jev-purge.service
+sleep 15
+[[ $(recorded) == "$before" ]] || fail 'a purge was recorded without PostgreSQL'
+[[ $(systemctl show -p NRestarts --value jev-purge.service) != 0 ]] || fail 'the failed purge was not tried again'
+as_user systemctl --user start engineserv-postgres.service
+for ((i = 0; i < 90; i++)); do
+  (( $(recorded) > before )) && break
+  sleep 2
+done
+(( $(recorded) > before )) || fail 'no record arrived after PostgreSQL came back'
+rm -r "$purge_service.d"
+systemctl daemon-reload
+printf 'PASS 72 a purge missed at boot is tried again\n'
+
+# Purge D9.
+as_user podman inspect jev engineserv-postgres >"$work/purge-inspect.json"
+ps auxww >"$work/purge-processes.txt"
+journalctl --no-pager >"$work/purge-journal.txt" || fail 'reading the journal failed'
+for log in "${play_logs[@]}" "$work/purge-inspect.json" "$work/purge-processes.txt" "$work/purge-journal.txt"; do
+  if grep -Fq -f "$jev_secrets" "$log"; then fail "a Jev secret is in $log"; fi
+done
+if as_user podman container exists jev-purge; then
+  fail 'a purge container was left'
+else
+  [[ $? == 1 ]] || fail 'container existence check failed'
+fi
+printf 'PASS 73 no password shown and no purge container left\n'
 printf 'engineserv-postgres driver: all cases passed\n'

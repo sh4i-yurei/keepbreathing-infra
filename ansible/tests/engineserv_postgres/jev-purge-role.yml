@@ -1,0 +1,17 @@
+---
+- name: Run Jev's cases
+  ansible.builtin.import_playbook: jev-role.yml
+
+- name: Add the daily purge
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Install the backup success writer
+      ansible.builtin.import_role:
+        name: node_exporter
+        tasks_from: backup-success
+    - name: Configure Jev's daily purge
+      ansible.builtin.import_role:
+        name: engineserv
+        tasks_from: jev-purge

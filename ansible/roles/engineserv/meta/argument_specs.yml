@@ -61,6 +61,11 @@ argument_specs:
         required: false
         default: 180
         description: Seconds to wait for the Jev server's health endpoint.
+      engineserv_jev_purge_seconds:
+        type: int
+        required: false
+        default: 120
+        description: Seconds to wait for a purge of the Jev log that the run started.
   account:
     short_description: Create the account EngineServ's containers run under
     options:

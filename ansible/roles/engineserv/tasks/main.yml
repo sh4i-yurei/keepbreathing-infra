@@ -39,6 +39,9 @@
 - name: Verify EngineServ's Jev server
   ansible.builtin.import_tasks: jev-server-verify.yml
 
+- name: Configure EngineServ's daily Jev purge
+  ansible.builtin.import_tasks: jev-purge.yml
+
 - name: Turn off the tailnet's way to EngineServ's PostgreSQL
   ansible.builtin.import_tasks: tailscale-tcp.yml
 
